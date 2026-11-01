@@ -1,0 +1,479 @@
+// =====================================================================
+//  BOT DE L'AGENCE — accueil, distribution de vidéos, rappels, bilan
+//  Tu n'as RIEN à modifier dans ce fichier : tout se règle avec les
+//  "variables" (voir le guide README.md).
+// =====================================================================
+
+require('dotenv').config();
+const {
+  Client, GatewayIntentBits, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  ChannelType, PermissionFlagsBits, EmbedBuilder, MessageFlags, SlashCommandBuilder,
+} = require('discord.js');
+const cron = require('node-cron');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Readable, Transform } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
+const { execFile } = require('node:child_process');
+const ffmpegPath = require('ffmpeg-static');
+
+// ---------- Réglages (lus depuis les variables) ----------
+const cfg = {
+  token: process.env.DISCORD_TOKEN,
+  guildId: process.env.GUILD_ID,
+  adminRoleId: process.env.ADMIN_ROLE_ID,
+  vaRoleId: process.env.VA_ROLE_ID,
+  stockChannelId: process.env.STOCK_CHANNEL_ID,
+  postingChannelId: process.env.POSTING_CHANNEL_ID,
+  logChannelId: process.env.LOG_CHANNEL_ID,
+  accueilCategoryId: process.env.ACCUEIL_CATEGORY_ID || null,
+  heureRappel: process.env.HEURE_RAPPEL || '10:00',
+  heureBilan: process.env.HEURE_BILAN || '23:00',
+  fuseau: process.env.FUSEAU || 'Europe/Paris',
+  alerteStock: parseInt(process.env.ALERTE_STOCK || '5', 10),
+  shortioKey: process.env.SHORTIO_API_KEY,
+  shortioDomain: process.env.SHORTIO_DOMAIN,
+  lienDestination: process.env.LIEN_DESTINATION,
+};
+
+const obligatoires = ['token', 'guildId', 'adminRoleId', 'vaRoleId', 'stockChannelId', 'postingChannelId', 'logChannelId'];
+const manquants = obligatoires.filter((k) => !cfg[k]);
+if (manquants.length) {
+  console.error('❌ Variables manquantes : ' + manquants.join(', ') + ' — voir le guide README.md');
+  process.exit(1);
+}
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+  ],
+});
+
+// ---------- Statistiques du jour (remises à zéro après le bilan) ----------
+const statsDuJour = new Map(); // id du VA -> nombre de vidéos prises
+const anticlic = new Map();    // id -> moment du dernier clic (anti double-clic)
+
+// ---------- Verrou : évite que 2 VA reçoivent la même vidéo ----------
+let file = Promise.resolve();
+function avecVerrou(fn) {
+  const p = file.then(fn, fn);
+  file = p.catch(() => {});
+  return p;
+}
+
+// ---------- Outils ----------
+function estAdmin(member) {
+  return member.roles.cache.has(cfg.adminRoleId) || member.permissions.has(PermissionFlagsBits.Administrator);
+}
+function estVA(member) {
+  return member.roles.cache.has(cfg.vaRoleId) || estAdmin(member);
+}
+async function log(texte) {
+  try {
+    const ch = await client.channels.fetch(cfg.logChannelId);
+    await ch.send({ content: texte, allowedMentions: { parse: ['roles'] } });
+  } catch (e) { console.error('Log impossible :', e.message); }
+}
+
+// Une vidéo du stock = un message avec une pièce jointe OU un lien http(s).
+// La légende, c'est le texte du message (sans le lien).
+const REGEX_LIEN = /<?(https?:\/\/[^\s<>]+)>?/i;
+function sourceVideo(msg) {
+  const fichier = msg.attachments.first();
+  if (fichier) return { url: fichier.url, lien: null, legende: msg.content };
+  const m = msg.content.match(REGEX_LIEN);
+  if (!m) return null;
+  return { url: m[1], lien: m[1], legende: msg.content.replace(m[0], '').replace(/\n{3,}/g, '\n\n').trim() };
+}
+
+// Liste les vidéos pas encore distribuées (sans ✅ du bot), de la plus ancienne à la plus récente
+async function videosDisponibles() {
+  const ch = await client.channels.fetch(cfg.stockChannelId);
+  const dispo = [];
+  let before;
+  for (let i = 0; i < 10; i++) { // jusqu'à 1000 messages
+    const lot = await ch.messages.fetch({ limit: 100, before });
+    if (lot.size === 0) break;
+    for (const m of lot.values()) {
+      if (!sourceVideo(m)) continue;
+      const dejaPrise = m.reactions.cache.get('✅')?.me;
+      if (!dejaPrise) dispo.push(m);
+    }
+    before = lot.last().id;
+  }
+  dispo.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+  return dispo;
+}
+
+// Crée un lien de suivi Short.io (facultatif)
+async function creerLienShortio(titre) {
+  if (!cfg.shortioKey || !cfg.shortioDomain || !cfg.lienDestination) return null;
+  try {
+    const r = await fetch('https://api.short.io/links', {
+      method: 'POST',
+      headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ domain: cfg.shortioDomain, originalURL: cfg.lienDestination, title: titre, allowDuplicates: true }),
+    });
+    if (!r.ok) { console.error('Short.io erreur', r.status, await r.text()); return null; }
+    const d = await r.json();
+    return d.shortURL || null;
+  } catch (e) { console.error('Short.io :', e.message); return null; }
+}
+
+// ---------- Nettoyage des vidéos (métadonnées + petites variations invisibles) ----------
+const TAILLE_MAX = 9.5 * 1024 * 1024; // Discord refuse les fichiers de plus de 10 Mo envoyés par un bot
+const ESSAIS = [                       // du plus beau au plus compressé
+  { crf: 20, largeurMax: null },
+  { crf: 23, largeurMax: 1080 },
+  { crf: 28, largeurMax: 720 },
+  { crf: 32, largeurMax: 540 },
+];
+
+function hasard(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+function lancerFfmpeg(args) {
+  return new Promise((resolve, reject) => {
+    execFile(ffmpegPath, args, { timeout: 180_000, maxBuffer: 10 * 1024 * 1024 }, (err, _sortie, erreurs) => {
+      if (err) reject(new Error((erreurs || '').trim() || err.message));
+      else resolve();
+    });
+  });
+}
+
+// ---------- Téléchargement (pièce jointe, lien direct, Google Drive, Dropbox) ----------
+const TELECHARGEMENT_MAX = 500 * 1024 * 1024; // au-delà, on refuse pour ne pas bloquer le bot
+
+// Transforme les liens de partage Google Drive / Dropbox en liens de téléchargement direct
+function lienDirect(url) {
+  let u;
+  try { u = new URL(url); } catch { return url; }
+  if (u.hostname === 'drive.google.com' || u.hostname === 'docs.google.com') {
+    const id = u.pathname.match(/\/d\/([\w-]+)/)?.[1] || u.searchParams.get('id');
+    if (id) return `https://drive.usercontent.google.com/download?id=${id}&export=download`;
+  }
+  if (u.hostname === 'dropbox.com' || u.hostname.endsWith('.dropbox.com')) {
+    u.searchParams.set('dl', '1');
+    return u.toString();
+  }
+  return url;
+}
+
+function estPageWeb(r) {
+  return (r.headers.get('content-type') || '').startsWith('text/');
+}
+
+// Google Drive : pour les gros fichiers, Drive affiche d'abord une page « Impossible de rechercher
+// des virus » avec un bouton. On lit le formulaire de ce bouton pour obtenir le vrai fichier.
+async function passerConfirmationDrive(r) {
+  if (!r.ok || !estPageWeb(r) || !new URL(r.url).hostname.endsWith('google.com')) return r;
+  const html = await r.text();
+  const formulaire = (html.match(/<form[^>]*>/g) || []).find((b) => b.includes('download-form'));
+  const action = formulaire?.match(/action="([^"]+)"/)?.[1];
+  if (!action) throw new Error('fichier Google Drive non partagé ou introuvable');
+  const cible = new URL(action.replace(/&amp;/g, '&'));
+  for (const balise of html.match(/<input[^>]*type="hidden"[^>]*>/g) || []) {
+    const nom = balise.match(/name="([^"]*)"/)?.[1];
+    const valeur = balise.match(/value="([^"]*)"/)?.[1] ?? '';
+    if (nom) cible.searchParams.set(nom, valeur.replace(/&amp;/g, '&'));
+  }
+  return fetch(cible);
+}
+
+// Vérifie avec ffmpeg que le fichier contient bien une piste vidéo (et pas une simple image)
+function estUneVideo(fichier) {
+  return new Promise((resolve) => {
+    execFile(ffmpegPath, ['-hide_banner', '-i', fichier], (_err, _sortie, infos = '') => {
+      const format = infos.match(/Input #0, (.*?), from /)?.[1] || '';
+      resolve(/Stream #0:\d+.*: Video:/.test(infos) && !/image2|_pipe/.test(format));
+    });
+  });
+}
+
+// Télécharge `url` dans `fichier`. Lève une erreur (en français) si ce n'est pas une vidéo valide.
+async function telecharger(url, fichier) {
+  const r = await passerConfirmationDrive(await fetch(lienDirect(url)));
+  if (!r.ok) throw new Error(`le serveur a répondu ${r.status}`);
+  if (estPageWeb(r)) throw new Error('le lien mène à une page web, pas à une vidéo (fichier non partagé ?)');
+  if (Number(r.headers.get('content-length') || 0) > TELECHARGEMENT_MAX) throw new Error('fichier de plus de 500 Mo');
+
+  let total = 0;
+  const limite = new Transform({
+    transform(morceau, _enc, suite) {
+      total += morceau.length;
+      if (total > TELECHARGEMENT_MAX) suite(new Error('fichier de plus de 500 Mo'));
+      else suite(null, morceau);
+    },
+  });
+  await pipeline(Readable.fromWeb(r.body), limite, fs.createWriteStream(fichier));
+  if (!(await estUneVideo(fichier))) throw new Error('le fichier téléchargé n’est pas une vidéo');
+}
+
+// Nettoie la vidéo `entree` et renvoie le chemin du fichier prêt à envoyer (dans `dossier`),
+// ou null si elle reste trop lourde. Lève une erreur si ffmpeg échoue.
+async function nettoyerFichier(entree, dossier) {
+  // Variations tirées au hasard : chaque copie distribuée est unique
+  const rognage = 2 * Math.floor(hasard(2, 9));            // 4 à 16 pixels, nombre pair
+  const x = 2 * Math.floor(Math.random() * (rognage / 2 + 1)); // position du rognage
+  const y = 2 * Math.floor(Math.random() * (rognage / 2 + 1));
+  const luminosite = hasard(-0.02, 0.02).toFixed(3);
+  const saturation = hasard(0.97, 1.03).toFixed(3);
+
+  for (const [i, essai] of ESSAIS.entries()) {
+    const sortie = path.join(dossier, `nettoyee-${i}.mp4`);
+    const largeur = essai.largeurMax ? `min(${essai.largeurMax},trunc(iw/2)*2)` : 'trunc(iw/2)*2';
+    await lancerFfmpeg([
+      '-hide_banner', '-loglevel', 'error', '-y', '-i', entree,
+      '-map', '0:v:0', '-map', '0:a:0?',
+      '-map_metadata', '-1', '-map_chapters', '-1',
+      '-vf', `crop=iw-${rognage}:ih-${rognage}:${x}:${y},scale='${largeur}':-2,eq=brightness=${luminosite}:saturation=${saturation},setsar=1`,
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(essai.crf), '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '128k',
+      '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
+      '-metadata', 'title=', '-metadata', 'comment=', '-metadata', 'encoder=',
+      '-movflags', '+faststart',
+      sortie,
+    ]);
+    const { size } = await fs.promises.stat(sortie);
+    if (size <= TAILLE_MAX) return sortie;
+    await fs.promises.rm(sortie, { force: true });
+  }
+  return null;
+}
+
+function dateDuJour() {
+  return new Date().toLocaleDateString('fr-FR', { timeZone: cfg.fuseau });
+}
+
+// ---------- Bilan quotidien ----------
+async function envoyerBilan(remiseAZero) {
+  const guild = await client.guilds.fetch(cfg.guildId);
+  await guild.members.fetch();
+  const roleVA = await guild.roles.fetch(cfg.vaRoleId);
+  const lignes = [];
+  const sansVideo = [];
+  for (const membre of roleVA.members.values()) {
+    const n = statsDuJour.get(membre.id) || 0;
+    if (n > 0) lignes.push(`• ${membre.displayName} : **${n}** vidéo(s)`);
+    else sansVideo.push(membre.displayName);
+  }
+  const stock = (await videosDisponibles()).length;
+  const texte =
+    `📊 **Bilan du ${dateDuJour()}**\n` +
+    (lignes.length ? lignes.join('\n') : '_Aucune vidéo prise aujourd’hui._') +
+    (sansVideo.length ? `\n\n😴 **Rien pris aujourd’hui :** ${sansVideo.join(', ')}` : '') +
+    `\n\n📦 Vidéos restantes en stock : **${stock}**`;
+  if (remiseAZero) statsDuJour.clear();
+  return texte;
+}
+
+// ---------- Démarrage ----------
+client.once('clientReady', async () => {
+  console.log(`✅ Bot connecté en tant que ${client.user.tag}`);
+  const guild = await client.guilds.fetch(cfg.guildId);
+
+  const commandes = [
+    new SlashCommandBuilder().setName('installer-accueil')
+      .setDescription('Poste le message de bienvenue avec le bouton (dans ce salon)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('installer-posting')
+      .setDescription('Poste le bouton « Je veux poster » (dans ce salon)')
+      .addStringOption((o) => o.setName('marche').setDescription('Ex : FR, US, ES').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('stock')
+      .setDescription('Combien de vidéos restent à distribuer')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('bilan')
+      .setDescription('Voir le bilan des VA aujourd’hui')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+  ].map((c) => c.toJSON());
+  await guild.commands.set(commandes);
+  console.log('✅ Commandes installées');
+
+  // Rappel quotidien aux VA
+  const [hR, mR] = cfg.heureRappel.split(':');
+  cron.schedule(`${parseInt(mR, 10)} ${parseInt(hR, 10)} * * *`, async () => {
+    try {
+      const ch = await client.channels.fetch(cfg.postingChannelId);
+      await ch.send({
+        content: `<@&${cfg.vaRoleId}> ⏰ **Rappel du jour** : pensez à faire vos publications ! Cliquez sur **Je veux poster** pour recevoir votre vidéo.`,
+        allowedMentions: { roles: [cfg.vaRoleId] },
+      });
+    } catch (e) { console.error('Rappel :', e.message); }
+  }, { timezone: cfg.fuseau });
+
+  // Bilan quotidien dans le salon admin
+  const [hB, mB] = cfg.heureBilan.split(':');
+  cron.schedule(`${parseInt(mB, 10)} ${parseInt(hB, 10)} * * *`, async () => {
+    try { await log(await envoyerBilan(true)); } catch (e) { console.error('Bilan :', e.message); }
+  }, { timezone: cfg.fuseau });
+
+  console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
+  console.log(ffmpegPath && fs.existsSync(ffmpegPath)
+    ? '🧼 ffmpeg prêt : les vidéos seront nettoyées'
+    : '⚠️ ffmpeg introuvable : les vidéos seront envoyées sans nettoyage');
+});
+
+// ---------- Commandes et boutons ----------
+client.on('interactionCreate', async (interaction) => {
+  try {
+    // ===== Commandes admin =====
+    if (interaction.isChatInputCommand()) {
+      const nom = interaction.commandName;
+
+      if (nom === 'installer-accueil') {
+        const bouton = new ButtonBuilder().setCustomId('accueil_start').setLabel('Je commence').setEmoji('👋').setStyle(ButtonStyle.Primary);
+        await interaction.channel.send({
+          embeds: [new EmbedBuilder().setColor(0x5865f2).setTitle('Bienvenue dans l’agence 👋')
+            .setDescription('Clique sur le bouton ci-dessous : un **salon privé** va être créé rien que pour toi, où un admin t’expliquera la suite.')],
+          components: [new ActionRowBuilder().addComponents(bouton)],
+        });
+        return interaction.reply({ content: '✅ Message d’accueil installé.', flags: MessageFlags.Ephemeral });
+      }
+
+      if (nom === 'installer-posting') {
+        const marche = interaction.options.getString('marche').toUpperCase();
+        const bouton = new ButtonBuilder().setCustomId(`poster:${marche}`).setLabel('Je veux poster').setStyle(ButtonStyle.Primary);
+        await interaction.channel.send({
+          content: `🎬 **Marché ${marche}** — Clique pour recevoir une vidéo à poster :`,
+          components: [new ActionRowBuilder().addComponents(bouton)],
+        });
+        return interaction.reply({ content: '✅ Bouton de posting installé.', flags: MessageFlags.Ephemeral });
+      }
+
+      if (nom === 'stock') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const n = (await videosDisponibles()).length;
+        return interaction.editReply(`📦 Il reste **${n}** vidéo(s) à distribuer.`);
+      }
+
+      if (nom === 'bilan') {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        return interaction.editReply(await envoyerBilan(false));
+      }
+    }
+
+    if (!interaction.isButton()) return;
+
+    // ===== Bouton d'accueil : crée un salon privé =====
+    if (interaction.customId === 'accueil_start') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const guild = interaction.guild;
+      const user = interaction.user;
+
+      const existant = guild.channels.cache.find((c) => c.topic === `accueil:${user.id}`);
+      if (existant) return interaction.editReply(`Tu as déjà ton salon : ${existant}`);
+
+      const salon = await guild.channels.create({
+        name: `accueil-${user.username}`,
+        type: ChannelType.GuildText,
+        parent: cfg.accueilCategoryId || undefined,
+        topic: `accueil:${user.id}`,
+        permissionOverwrites: [
+          { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+          { id: user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles] },
+          { id: cfg.adminRoleId, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] },
+          { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels] },
+        ],
+      });
+      await salon.send({
+        content: `Bienvenue ${user} ! 🎉\n<@&${cfg.adminRoleId}> va bientôt te répondre ici. En attendant, présente-toi en quelques mots (ton expérience, tes disponibilités).`,
+        allowedMentions: { users: [user.id], roles: [cfg.adminRoleId] },
+      });
+      await log(`👋 Nouveau salon d’accueil pour ${user} : ${salon}`);
+      return interaction.editReply(`✅ Ton salon privé est prêt : ${salon}`);
+    }
+
+    // ===== Bouton « Je veux poster » : donne une vidéo =====
+    if (interaction.customId.startsWith('poster:')) {
+      const marche = interaction.customId.split(':')[1];
+      if (!estVA(interaction.member)) {
+        return interaction.reply({ content: '⛔ Ce bouton est réservé aux VA.', flags: MessageFlags.Ephemeral });
+      }
+      const dernier = anticlic.get(interaction.user.id) || 0;
+      if (Date.now() - dernier < 30_000) {
+        return interaction.reply({ content: '⏳ Attends 30 secondes entre deux demandes.', flags: MessageFlags.Ephemeral });
+      }
+      anticlic.set(interaction.user.id, Date.now());
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+      const resultat = await avecVerrou(async () => {
+        const dispo = await videosDisponibles();
+        if (!dispo.length) return null;
+        const msg = dispo[0];
+        await msg.react('✅'); // marque la vidéo comme distribuée
+        return { msg, restant: dispo.length - 1 };
+      });
+
+      if (!resultat) {
+        await log(`🚨 <@&${cfg.adminRoleId}> Plus aucune vidéo en stock ! (${interaction.user} vient d’en demander une)`);
+        return interaction.editReply('😕 Plus de vidéo disponible pour le moment. Les admins sont prévenus.');
+      }
+
+      const { msg, restant } = resultat;
+      const source = sourceVideo(msg);
+      const nomVA = interaction.member.displayName;
+      await interaction.editReply('🧼 Nettoyage de ta vidéo en cours… (quelques secondes)');
+
+      const dossier = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'bot-video-'));
+      try {
+        const entree = path.join(dossier, 'originale');
+        let propre = null;
+        try {
+          await telecharger(source.url, entree);
+          propre = await nettoyerFichier(entree, dossier).catch((e) => { console.error('Nettoyage :', e.message); return null; });
+        } catch (e) {
+          console.error('Téléchargement :', e.message);
+          if (source.lien) {
+            // Lien cassé : le message retourne dans le stock pour qu'un admin le corrige
+            try { await msg.reactions.resolve('✅')?.users.remove(); } catch (err) { console.error('Réaction :', err.message); }
+            anticlic.delete(interaction.user.id);
+            await log(`⚠️ lien invalide : ${msg.url} (${e.message}) — demandé par ${interaction.user}. Le message est remis dans le stock.`);
+            return await interaction.editReply('😕 Impossible de récupérer cette vidéo (lien invalide). Les admins sont prévenus.');
+          }
+        }
+        const lien = await creerLienShortio(`${nomVA} — ${marche} — ${dateDuJour()}`);
+
+        const embed = new EmbedBuilder().setColor(0x57f287).setTitle(`🎬 Ta vidéo (marché ${marche})`)
+          .setDescription(
+            (propre
+              ? 'Ta vidéo est en pièce jointe : télécharge-la, puis publie-la.\n'
+              : '⚠️ La vidéo n’a pas pu être nettoyée : voici l’originale. Télécharge-la avec le bouton ci-dessous, puis publie-la.\n') +
+            (source.legende ? `\n📝 **Légende proposée :**\n${source.legende}\n` : '') +
+            (lien ? `\n🔗 **Ton lien à mettre en bio / story :** ${lien}` : '') +
+            '\n\n⚠️ Ce message disparaîtra : télécharge la vidéo maintenant.'
+          );
+        const reponse = { content: null, embeds: [embed] };
+        if (propre) {
+          reponse.files = [{ attachment: propre, name: 'video.mp4' }];
+          reponse.components = [];
+        } else {
+          const boutonDl = new ButtonBuilder().setLabel('Télécharger la vidéo').setStyle(ButtonStyle.Link).setURL(source.url);
+          reponse.components = [new ActionRowBuilder().addComponents(boutonDl)];
+        }
+
+        statsDuJour.set(interaction.user.id, (statsDuJour.get(interaction.user.id) || 0) + 1);
+        await log(`📹 ${interaction.user} a pris une vidéo (marché ${marche}) ${propre ? '🧼' : '⚠️ non nettoyée'}${lien ? ` — lien : ${lien}` : ''} — reste **${restant}**`);
+        if (restant <= cfg.alerteStock) {
+          await log(`⚠️ <@&${cfg.adminRoleId}> Stock bas : plus que **${restant}** vidéo(s).`);
+        }
+        return await interaction.editReply(reponse);
+      } finally {
+        await fs.promises.rm(dossier, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  } catch (e) {
+    console.error('Erreur :', e);
+    const texte = '❌ Une erreur est survenue. Préviens un admin.';
+    if (interaction.deferred || interaction.replied) interaction.editReply(texte).catch(() => {});
+    else interaction.reply({ content: texte, flags: MessageFlags.Ephemeral }).catch(() => {});
+  }
+});
+
+process.on('unhandledRejection', (e) => console.error('Erreur non gérée :', e));
+client.login(cfg.token);
