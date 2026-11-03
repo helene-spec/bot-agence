@@ -137,8 +137,10 @@ Les messages avec boutons apparaissent. Tu peux faire pareil dans un salon `post
 ## Utilisation au quotidien
 
 **Ajouter des vidéos** : dans `#videos-stock`, envoie **une vidéo par message** : soit le fichier, soit un **lien** (Google Drive, Dropbox ou lien direct). Tu peux écrire une légende dans le même message, sur une autre ligne : le VA la recevra comme « légende proposée » (sans le lien).
-- Google Drive : le fichier doit être partagé à « Tous les utilisateurs disposant du lien ».
-- Si un lien ne marche pas (fichier non partagé, pas une vidéo, plus de 500 Mo), le bot écrit « ⚠️ lien invalide » dans `#bot-admin` et remet le message dans le stock : corrige ou supprime ce message, sinon le VA suivant tombera sur la même erreur.
+- **Dossier Google Drive** : tu peux aussi coller le lien d’un **dossier** entier. Le bot donnera ses vidéos une par une (les images et sous-dossiers sont ignorés), et ajoutera tout seul celles que tu déposes plus tard dans le dossier. La légende écrite dans le message vaut pour toutes les vidéos du dossier.
+- Google Drive : le fichier ou le dossier doit être partagé à « Tous les utilisateurs disposant du lien ».
+- Les vidéos de dossiers déjà données sont notées dans `donnees/drive-distribuees.json` : ne supprime pas ce fichier, sinon elles seraient redonnées.
+- Si un lien ne marche pas (fichier non partagé, pas une vidéo, plus de 500 Mo), le bot écrit « ⚠️ lien invalide » dans `#bot-admin` et remet le message dans le stock : corrige ou supprime ce message, sinon le VA suivant tombera sur la même erreur. Pour une vidéo d’un dossier Drive, elle est simplement mise de côté et le bot passe à la suivante.
 
 **Commandes admin** (tape-les dans n'importe quel salon) :
 - **`/stock`** → combien de vidéos restent
@@ -162,18 +164,18 @@ Chaque VA reçoit alors un lien unique par vidéo, nommé « Prénom — FR — 
 
 ---
 
-## 📁 Facultatif : distribuer les vidéos d'un dossier Google Drive
+## 📁 Facultatif : un dossier Google Drive permanent (sans passer par Discord)
 
-Le bot peut aussi distribuer, une par une, les vidéos d'un dossier Google Drive (après celles de `#videos-stock`). Chaque vidéo n'est donnée qu'une fois : la liste des vidéos déjà données est gardée dans `donnees/drive-distribuees.json` (ne supprime pas ce fichier, sinon tout serait redonné).
+Le plus simple est de coller le lien du dossier dans `#videos-stock` (voir plus haut). Tu peux aussi le régler une fois pour toutes dans `.env` : ses vidéos sont alors distribuées après celles de `#videos-stock`. Chaque vidéo n'est donnée qu'une fois : la liste des vidéos déjà données est gardée dans `donnees/drive-distribuees.json` (ne supprime pas ce fichier, sinon tout serait redonné).
 
 1. Partage le dossier à **« Tous les utilisateurs disposant du lien »**.
-2. Crée une clé API gratuite : **https://console.cloud.google.com** → crée un projet → *API et services* → *Bibliothèque* → **Google Drive API** → *Activer* → *Identifiants* → *Créer des identifiants* → **Clé API** (restreins-la à « Google Drive API »).
+2. *(Facultatif, plus fiable si le dossier contient beaucoup de vidéos)* Crée une clé API gratuite : **https://console.cloud.google.com** → crée un projet → *API et services* → *Bibliothèque* → **Google Drive API** → *Activer* → *Identifiants* → *Créer des identifiants* → **Clé API** (restreins-la à « Google Drive API »).
 3. Dans `.env` :
 ```
-GOOGLE_API_KEY=ta_cle
+GOOGLE_API_KEY=ta_cle   (peut rester vide)
 GDRIVE_DOSSIER=https://drive.google.com/drive/folders/...
 ```
-Au démarrage, le bot affiche `📁 Google Drive : N vidéo(s) du dossier à distribuer`. Pour proposer une légende, écris-la dans la **description** de la vidéo sur Drive (clic droit → Informations sur le fichier → Détails).
+Au démarrage, le bot affiche `📁 Google Drive : N vidéo(s) du dossier à distribuer`. Avec une clé API, tu peux proposer une légende : écris-la dans la **description** de la vidéo sur Drive (clic droit → Informations sur le fichier → Détails).
 
 ---
 
