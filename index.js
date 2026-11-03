@@ -35,7 +35,15 @@ const cfg = {
   shortioKey: process.env.SHORTIO_API_KEY,
   shortioDomain: process.env.SHORTIO_DOMAIN,
   lienDestination: process.env.LIEN_DESTINATION,
+  googleApiKey: process.env.GOOGLE_API_KEY,
+  driveDossierId: idDossierDrive(process.env.GDRIVE_DOSSIER),
 };
+
+// Accepte le lien du dossier Google Drive ou directement son identifiant
+function idDossierDrive(valeur) {
+  if (!valeur) return null;
+  return valeur.match(/folders\/([\w-]+)/)?.[1] || valeur.match(/[?&]id=([\w-]+)/)?.[1] || valeur.trim();
+}
 
 const obligatoires = ['token', 'guildId', 'adminRoleId', 'vaRoleId', 'stockChannelId', 'postingChannelId', 'logChannelId'];
 const manquants = obligatoires.filter((k) => !cfg[k]);
@@ -82,18 +90,21 @@ async function log(texte) {
 // Une vidéo du stock = un message avec une pièce jointe OU un lien http(s).
 // La légende, c'est le texte du message (sans le lien).
 const REGEX_LIEN = /<?(https?:\/\/[^\s<>]+)>?/i;
+// Chaque vidéo à distribuer est décrite par : url (à télécharger), lienVA (bouton de secours),
+// estLien (si le téléchargement échoue, elle est remise dans le stock), legende, origine (pour #bot-admin),
+// prendre(nomVA) et remettre().
 function sourceVideo(msg) {
   const fichier = msg.attachments.first();
-  if (fichier) return { url: fichier.url, lien: null, legende: msg.content };
+  if (fichier) return { url: fichier.url, lienVA: fichier.url, estLien: false, legende: msg.content };
   const m = msg.content.match(REGEX_LIEN);
   if (!m) return null;
-  return { url: m[1], lien: m[1], legende: msg.content.replace(m[0], '').replace(/\n{3,}/g, '\n\n').trim() };
+  return { url: m[1], lienVA: m[1], estLien: true, legende: msg.content.replace(m[0], '').replace(/\n{3,}/g, '\n\n').trim() };
 }
 
-// Liste les vidéos pas encore distribuées (sans ✅ du bot), de la plus ancienne à la plus récente
-async function videosDisponibles() {
+// Vidéos postées dans #videos-stock et pas encore distribuées (sans ✅ du bot), de la plus ancienne à la plus récente
+async function videosDiscord() {
   const ch = await client.channels.fetch(cfg.stockChannelId);
-  const dispo = [];
+  const messages = [];
   let before;
   for (let i = 0; i < 10; i++) { // jusqu'à 1000 messages
     const lot = await ch.messages.fetch({ limit: 100, before });
@@ -101,12 +112,105 @@ async function videosDisponibles() {
     for (const m of lot.values()) {
       if (!sourceVideo(m)) continue;
       const dejaPrise = m.reactions.cache.get('✅')?.me;
-      if (!dejaPrise) dispo.push(m);
+      if (!dejaPrise) messages.push(m);
     }
     before = lot.last().id;
   }
-  dispo.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
-  return dispo;
+  messages.sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+  return messages.map((m) => ({
+    ...sourceVideo(m),
+    origine: m.url,
+    prendre: () => m.react('✅'), // marque la vidéo comme distribuée
+    remettre: async () => { await m.reactions.resolve('✅')?.users.remove(); },
+  }));
+}
+
+// ---------- Dossier Google Drive (facultatif, via l'API officielle) ----------
+// Les vidéos du dossier déjà données sont notées dans ce fichier, pour ne jamais les redonner
+const FICHIER_DRIVE = path.join(__dirname, 'donnees', 'drive-distribuees.json');
+const driveDistribuees = chargerDriveDistribuees(); // id du fichier Drive -> { nom, va, date }
+
+function chargerDriveDistribuees() {
+  try {
+    return JSON.parse(fs.readFileSync(FICHIER_DRIVE, 'utf8'));
+  } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    // Surtout ne pas repartir de zéro : toutes les vidéos seraient redonnées
+    console.error(`❌ Le fichier ${FICHIER_DRIVE} est illisible (${e.message}). Corrige-le ou supprime-le.`);
+    process.exit(1);
+  }
+}
+
+async function sauverDriveDistribuees() {
+  await fs.promises.mkdir(path.dirname(FICHIER_DRIVE), { recursive: true });
+  const temporaire = FICHIER_DRIVE + '.tmp'; // écrit à côté puis remplace : jamais de fichier à moitié écrit
+  await fs.promises.writeFile(temporaire, JSON.stringify(driveDistribuees, null, 2));
+  await fs.promises.rename(temporaire, FICHIER_DRIVE);
+}
+
+// Liste les vidéos du dossier pas encore données, de la plus ancienne à la plus récente
+async function listerDrive() {
+  const videos = [];
+  let pageToken;
+  do {
+    const u = new URL('https://www.googleapis.com/drive/v3/files');
+    u.searchParams.set('q', `'${cfg.driveDossierId}' in parents and trashed = false and mimeType contains 'video/'`);
+    u.searchParams.set('fields', 'nextPageToken, files(id, name, description)');
+    u.searchParams.set('orderBy', 'createdTime');
+    u.searchParams.set('pageSize', '1000');
+    u.searchParams.set('supportsAllDrives', 'true');
+    u.searchParams.set('includeItemsFromAllDrives', 'true');
+    u.searchParams.set('key', cfg.googleApiKey);
+    if (pageToken) u.searchParams.set('pageToken', pageToken);
+    const r = await fetch(u);
+    if (!r.ok) {
+      const detail = (await r.json().catch(() => ({}))).error?.message || '';
+      throw new Error(`Google Drive a répondu ${r.status}${detail ? ` : ${detail}` : ''}`);
+    }
+    const d = await r.json();
+    for (const f of d.files) {
+      if (driveDistribuees[f.id]) continue;
+      const page = `https://drive.google.com/file/d/${f.id}/view`;
+      videos.push({
+        url: `https://www.googleapis.com/drive/v3/files/${f.id}?alt=media&supportsAllDrives=true&key=${encodeURIComponent(cfg.googleApiKey)}`,
+        lienVA: page,
+        estLien: true,
+        legende: (f.description || '').trim(),
+        origine: `📁 « ${f.name} » (<${page}>)`,
+        prendre: (nomVA) => {
+          driveDistribuees[f.id] = { nom: f.name, va: nomVA, date: new Date().toISOString() };
+          return sauverDriveDistribuees();
+        },
+        remettre: () => {
+          delete driveDistribuees[f.id];
+          return sauverDriveDistribuees();
+        },
+      });
+    }
+    pageToken = d.nextPageToken;
+  } while (pageToken);
+  return videos;
+}
+
+let derniereAlerteDrive = 0;
+async function videosDrive() {
+  if (!cfg.googleApiKey || !cfg.driveDossierId) return [];
+  try {
+    return await listerDrive();
+  } catch (e) {
+    console.error('Google Drive :', e.message);
+    if (Date.now() - derniereAlerteDrive > 3_600_000) { // au plus une alerte par heure
+      derniereAlerteDrive = Date.now();
+      await log(`⚠️ Google Drive inaccessible (${e.message}). Seules les vidéos de #videos-stock sont distribuées.`);
+    }
+    return [];
+  }
+}
+
+// Toutes les vidéos à distribuer : d'abord celles de #videos-stock, puis celles du dossier Drive
+async function videosDisponibles() {
+  const [discord, drive] = await Promise.all([videosDiscord(), videosDrive()]);
+  return [...discord, ...drive];
 }
 
 // Crée un lien de suivi Short.io (facultatif)
@@ -197,7 +301,10 @@ function estUneVideo(fichier) {
 
 // Télécharge `url` dans `fichier`. Lève une erreur (en français) si ce n'est pas une vidéo valide.
 async function telecharger(url, fichier) {
-  const r = await passerConfirmationDrive(await fetch(lienDirect(url)));
+  if (/drive\.google\.com\/(drive\/(u\/\d+\/)?folders\/|folderview)/.test(url)) {
+    throw new Error('c’est un lien de DOSSIER Google Drive : mets le lien d’une seule vidéo');
+  }
+  const r =await passerConfirmationDrive(await fetch(lienDirect(url)));
   if (!r.ok) throw new Error(`le serveur a répondu ${r.status}`);
   if (estPageWeb(r)) throw new Error('le lien mène à une page web, pas à une vidéo (fichier non partagé ?)');
   if (Number(r.headers.get('content-length') || 0) > TELECHARGEMENT_MAX) throw new Error('fichier de plus de 500 Mo');
@@ -317,6 +424,16 @@ client.once('clientReady', async () => {
   console.log(ffmpegPath && fs.existsSync(ffmpegPath)
     ? '🧼 ffmpeg prêt : les vidéos seront nettoyées'
     : '⚠️ ffmpeg introuvable : les vidéos seront envoyées sans nettoyage');
+
+  if (cfg.googleApiKey && cfg.driveDossierId) {
+    try {
+      console.log(`📁 Google Drive : ${(await listerDrive()).length} vidéo(s) du dossier à distribuer`);
+    } catch (e) {
+      console.error(`⚠️ Google Drive inaccessible : ${e.message}`);
+    }
+  } else if (cfg.googleApiKey || cfg.driveDossierId) {
+    console.error('⚠️ Google Drive : il faut remplir GOOGLE_API_KEY ET GDRIVE_DOSSIER dans .env');
+  }
 });
 
 // ---------- Commandes et boutons ----------
@@ -405,9 +522,9 @@ client.on('interactionCreate', async (interaction) => {
       const resultat = await avecVerrou(async () => {
         const dispo = await videosDisponibles();
         if (!dispo.length) return null;
-        const msg = dispo[0];
-        await msg.react('✅'); // marque la vidéo comme distribuée
-        return { msg, restant: dispo.length - 1 };
+        const video = dispo[0];
+        await video.prendre(interaction.member.displayName);
+        return { video, restant: dispo.length - 1 };
       });
 
       if (!resultat) {
@@ -415,8 +532,7 @@ client.on('interactionCreate', async (interaction) => {
         return interaction.editReply('😕 Plus de vidéo disponible pour le moment. Les admins sont prévenus.');
       }
 
-      const { msg, restant } = resultat;
-      const source = sourceVideo(msg);
+      const { video, restant } = resultat;
       const nomVA = interaction.member.displayName;
       await interaction.editReply('🧼 Nettoyage de ta vidéo en cours… (quelques secondes)');
 
@@ -425,15 +541,15 @@ client.on('interactionCreate', async (interaction) => {
         const entree = path.join(dossier, 'originale');
         let propre = null;
         try {
-          await telecharger(source.url, entree);
+          await telecharger(video.url, entree);
           propre = await nettoyerFichier(entree, dossier).catch((e) => { console.error('Nettoyage :', e.message); return null; });
         } catch (e) {
           console.error('Téléchargement :', e.message);
-          if (source.lien) {
-            // Lien cassé : le message retourne dans le stock pour qu'un admin le corrige
-            try { await msg.reactions.resolve('✅')?.users.remove(); } catch (err) { console.error('Réaction :', err.message); }
+          if (video.estLien) {
+            // Lien cassé : la vidéo retourne dans le stock pour qu'un admin la corrige
+            try { await video.remettre(); } catch (err) { console.error('Remise en stock :', err.message); }
             anticlic.delete(interaction.user.id);
-            await log(`⚠️ lien invalide : ${msg.url} (${e.message}) — demandé par ${interaction.user}. Le message est remis dans le stock.`);
+            await log(`⚠️ lien invalide : ${video.origine} (${e.message}) — demandé par ${interaction.user}. La vidéo est remise dans le stock.`);
             return await interaction.editReply('😕 Impossible de récupérer cette vidéo (lien invalide). Les admins sont prévenus.');
           }
         }
@@ -444,7 +560,7 @@ client.on('interactionCreate', async (interaction) => {
             (propre
               ? 'Ta vidéo est en pièce jointe : télécharge-la, puis publie-la.\n'
               : '⚠️ La vidéo n’a pas pu être nettoyée : voici l’originale. Télécharge-la avec le bouton ci-dessous, puis publie-la.\n') +
-            (source.legende ? `\n📝 **Légende proposée :**\n${source.legende}\n` : '') +
+            (video.legende ? `\n📝 **Légende proposée :**\n${video.legende}\n` : '') +
             (lien ? `\n🔗 **Ton lien à mettre en bio / story :** ${lien}` : '') +
             '\n\n⚠️ Ce message disparaîtra : télécharge la vidéo maintenant.'
           );
@@ -453,7 +569,7 @@ client.on('interactionCreate', async (interaction) => {
           reponse.files = [{ attachment: propre, name: 'video.mp4' }];
           reponse.components = [];
         } else {
-          const boutonDl = new ButtonBuilder().setLabel('Télécharger la vidéo').setStyle(ButtonStyle.Link).setURL(source.url);
+          const boutonDl = new ButtonBuilder().setLabel('Télécharger la vidéo').setStyle(ButtonStyle.Link).setURL(video.lienVA);
           reponse.components = [new ActionRowBuilder().addComponents(boutonDl)];
         }
 

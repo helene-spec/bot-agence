@@ -71,29 +71,12 @@ Le bot apparaît maintenant dans ton serveur (hors ligne, c'est normal pour l'in
 
 ---
 
-## Étape 3 — Mettre le code sur GitHub (10 min)
+## Étape 3 — Installer le bot sur ton PC (10 min)
 
-Railway (l'hébergeur) récupère le code depuis GitHub.
+Le bot tourne sur ton ordinateur, gratuitement. **Il est en ligne seulement quand ton PC est allumé** et que la fenêtre du bot est ouverte.
 
-1. Crée un compte gratuit sur **https://github.com**.
-2. En haut à droite **+** → **New repository**.
-   - Nom : `bot-agence`
-   - Coche **Private** (important)
-   - **Create repository**
-3. Clique sur le lien **« uploading an existing file »**.
-4. Glisse-dépose les fichiers du dossier que je t'ai donné : `index.js`, `package.json`, `README.md`, `.gitignore`.
-   ⚠️ **Ne mets jamais ton token dans un fichier sur GitHub.**
-5. Clique sur **Commit changes**.
-
----
-
-## Étape 4 — Héberger le bot 24h/24 sur Railway (10 min)
-
-Ton ordinateur n'a pas besoin de rester allumé : le bot tourne sur les serveurs de Railway (environ 5 $/mois après la période d'essai).
-
-1. Va sur **https://railway.com** → **Login** → **Login with GitHub**.
-2. **New Project** → **Deploy from GitHub repo** → choisis `bot-agence` (autorise l'accès si demandé).
-3. Clique sur le bloc du projet → onglet **Variables** → **Raw Editor**, et colle ceci en remplaçant par tes valeurs :
+1. Installe **Node.js** : va sur **https://nodejs.org**, télécharge la version **LTS**, puis lance l'installation (clique sur « Suivant » partout).
+2. Dans le dossier du bot, ouvre le fichier **`.env`** avec le Bloc-notes (clic droit → *Ouvrir avec* → *Bloc-notes*) et remplis les valeurs notées aux étapes 1 et 2 :
 
 ```
 DISCORD_TOKEN=ton_token
@@ -110,13 +93,33 @@ FUSEAU=Europe/Paris
 ALERTE_STOCK=5
 ```
 
-4. **Update Variables**. Railway redémarre le bot tout seul.
-5. Onglet **Deployments** → **View Logs**. Tu dois voir :
+   Si le fichier `.env` n'existe pas, copie `.env.example` et renomme la copie en `.env`.
+   ⚠️ **Ne donne jamais ce fichier à personne : il contient le mot de passe du bot.**
+
+3. Double-clique sur **`demarrer.bat`**. Une fenêtre noire s'ouvre (la première fois, elle installe ce qu'il faut pendant une minute). Tu dois voir :
    ```
    ✅ Bot connecté en tant que Bot Agence#1234
    ✅ Commandes installées
    ```
    🎉 Ton bot est en ligne (pastille verte dans Discord) !
+
+**Laisse cette fenêtre ouverte** (tu peux la réduire). Si tu la fermes, le bot s'arrête. S'il plante, il redémarre tout seul au bout de 15 secondes.
+
+---
+
+## Étape 4 — Garder le bot allumé (5 min)
+
+### 4.1 Empêcher la mise en veille
+*Paramètres Windows → Système → Alimentation → Écran et mise en veille* : mets **« Mettre l'appareil en veille après »** sur **Jamais** (au moins quand le PC est branché). Tu peux laisser l'écran s'éteindre : ça ne gêne pas le bot.
+
+### 4.2 Lancer le bot tout seul au démarrage du PC
+1. Clic droit sur **`demarrer.bat`** → *Afficher d'autres options* → **Créer un raccourci**.
+2. Appuie sur **Windows + R**, tape **`shell:startup`**, puis Entrée : un dossier s'ouvre.
+3. Glisse le raccourci dans ce dossier.
+
+Désormais, le bot se lance à chaque fois que tu allumes ton PC et que tu ouvres ta session.
+
+> ⏰ Si ton PC est éteint à l'heure du rappel ou du bilan, ce message est sauté ce jour-là.
 
 > 🕐 **Fuseau horaire** : `Europe/Paris` pour l'heure française, `America/New_York` pour la côte Est des États-Unis, `America/Los_Angeles` pour la côte Ouest.
 
@@ -147,7 +150,7 @@ Les messages avec boutons apparaissent. Tu peux faire pareil dans un salon `post
 
 ## 🔗 Facultatif : liens de suivi Short.io
 
-Si tu as un compte Short.io, ajoute ces 3 variables dans Railway :
+Si tu as un compte Short.io, ajoute ces 3 lignes dans ton fichier `.env` :
 
 ```
 SHORTIO_API_KEY=ta_cle_secrete       (Short.io → Integrations & API → Create API key, type "secret")
@@ -159,16 +162,33 @@ Chaque VA reçoit alors un lien unique par vidéo, nommé « Prénom — FR — 
 
 ---
 
+## 📁 Facultatif : distribuer les vidéos d'un dossier Google Drive
+
+Le bot peut aussi distribuer, une par une, les vidéos d'un dossier Google Drive (après celles de `#videos-stock`). Chaque vidéo n'est donnée qu'une fois : la liste des vidéos déjà données est gardée dans `donnees/drive-distribuees.json` (ne supprime pas ce fichier, sinon tout serait redonné).
+
+1. Partage le dossier à **« Tous les utilisateurs disposant du lien »**.
+2. Crée une clé API gratuite : **https://console.cloud.google.com** → crée un projet → *API et services* → *Bibliothèque* → **Google Drive API** → *Activer* → *Identifiants* → *Créer des identifiants* → **Clé API** (restreins-la à « Google Drive API »).
+3. Dans `.env` :
+```
+GOOGLE_API_KEY=ta_cle
+GDRIVE_DOSSIER=https://drive.google.com/drive/folders/...
+```
+Au démarrage, le bot affiche `📁 Google Drive : N vidéo(s) du dossier à distribuer`. Pour proposer une légende, écris-la dans la **description** de la vidéo sur Drive (clic droit → Informations sur le fichier → Détails).
+
+---
+
 ## 🆘 Problèmes fréquents
 
 | Problème | Solution |
 |---|---|
-| Le bot reste hors ligne | Regarde les logs Railway. « Variables manquantes » → une variable est vide. « TokenInvalid » → refais *Reset Token* et recolle-le. |
+| Le bot reste hors ligne | Regarde la fenêtre noire du bot. « Variables manquantes » → une variable est vide. « TokenInvalid » → refais *Reset Token* et recolle-le. |
 | « Used disallowed intents » dans les logs | Tu as oublié d'activer les 2 interrupteurs de l'étape 2.3. |
 | Les commandes `/` n'apparaissent pas | Attends 1 min, puis redémarre Discord (Ctrl+R). Vérifie que `GUILD_ID` est bien l'identifiant du serveur. |
 | « Plus de vidéo disponible » | Ajoute des vidéos dans `#videos-stock`. |
 | Une vidéo a été cochée ✅ par erreur | Retire la réaction ✅ du bot (clic sur la réaction) : elle redevient disponible. |
-| Le bilan semble remis à zéro | Le compteur du jour repart à zéro si le bot redémarre (mise à jour, panne). |
+| Le bilan semble remis à zéro | Le compteur du jour repart à zéro si le bot redémarre (PC redémarré, fenêtre fermée). |
+| Pas de rappel ni de bilan certains jours | Ton PC était éteint ou en veille à l’heure prévue : le bot ne rattrape pas les messages manqués. |
+| Le bot répond en double (2 rappels…) | Le bot tourne deux fois : ferme une des fenêtres noires (et supprime le projet Railway si tu en avais créé un). |
 
 ---
 
