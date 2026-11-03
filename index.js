@@ -457,7 +457,7 @@ client.on('interactionCreate', async (interaction) => {
         const marche = interaction.options.getString('marche').toUpperCase();
         const bouton = new ButtonBuilder().setCustomId(`poster:${marche}`).setLabel('Je veux poster').setStyle(ButtonStyle.Primary);
         await interaction.channel.send({
-          content: `🎬 **Marché ${marche}** — Clique pour recevoir une vidéo à poster :`,
+          content: `🎬 **Marché ${marche}** — Clique pour recevoir une vidéo nettoyée à poster :`,
           components: [new ActionRowBuilder().addComponents(bouton)],
         });
         return interaction.reply({ content: '✅ Bouton de posting installé.', flags: MessageFlags.Ephemeral });
@@ -483,13 +483,22 @@ client.on('interactionCreate', async (interaction) => {
       const guild = interaction.guild;
       const user = interaction.user;
 
-      const existant = guild.channels.cache.find((c) => c.topic === `accueil:${user.id}`);
+      // On redemande la liste à Discord : un salon supprimé ne doit plus compter
+      const salons = await guild.channels.fetch();
+      const existant = salons.find((c) => c?.topic === `accueil:${user.id}`);
       if (existant) return interaction.editReply(`Tu as déjà ton salon : ${existant}`);
+
+      // Catégorie Accueil : si elle a été supprimée ou si l'identifiant est faux, on crée le salon sans catégorie
+      let parent;
+      if (cfg.accueilCategoryId) {
+        if (salons.get(cfg.accueilCategoryId)?.type === ChannelType.GuildCategory) parent = cfg.accueilCategoryId;
+        else await log('⚠️ ACCUEIL_CATEGORY_ID ne correspond à aucune catégorie du serveur : le salon d’accueil est créé sans catégorie. Corrige la valeur dans `.env`.');
+      }
 
       const salon = await guild.channels.create({
         name: `accueil-${user.username}`,
         type: ChannelType.GuildText,
-        parent: cfg.accueilCategoryId || undefined,
+        parent,
         topic: `accueil:${user.id}`,
         permissionOverwrites: [
           { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
@@ -585,6 +594,8 @@ client.on('interactionCreate', async (interaction) => {
     }
   } catch (e) {
     console.error('Erreur :', e);
+    const action = interaction.isChatInputCommand?.() ? `/${interaction.commandName}` : `bouton « ${interaction.customId} »`;
+    await log(`❌ Erreur (${action}, par ${interaction.user}) : ${e.message}`);
     const texte = '❌ Une erreur est survenue. Préviens un admin.';
     if (interaction.deferred || interaction.replied) interaction.editReply(texte).catch(() => {});
     else interaction.reply({ content: texte, flags: MessageFlags.Ephemeral }).catch(() => {});
