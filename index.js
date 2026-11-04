@@ -862,7 +862,8 @@ async function envoyerBilan(remiseAZero) {
     `📊 **Bilan du ${dateDuJour()}**\n` +
     (lignes.length ? lignes.join('\n') : '_Aucune vidéo prise aujourd’hui._') +
     (sansVideo.length ? `\n\n😴 **Rien pris aujourd’hui :** ${sansVideo.join(', ')}` : '') +
-    `\n\n📦 Vidéos restantes en stock : **${stock}**`;
+    `\n\n📦 Vidéos restantes en stock : **${stock}**` +
+    (cfg.heuresPosts.length ? `\n\n${await bilanPosts(dateEnDecalage(0), true)}` : '');
   if (remiseAZero) statsDuJour.clear();
   return texte;
 }
@@ -939,6 +940,48 @@ function programmerRappelsDePosts() {
   }
 }
 
+// ---------- Liens de posts envoyés par les VA dans leur salon (✅ + bilan) ----------
+// Un lien envoyé par un VA dans SON salon d'accueil = un post. Le bot met ✅ et le note par jour.
+const FICHIER_POSTS = path.join(__dirname, 'donnees', 'posts.json');
+const postsParJour = chargerJson(FICHIER_POSTS, {}); // "jj/mm/aaaa" -> { idDiscord: [liens] }
+let ecriturePosts = Promise.resolve();
+
+function sauverPosts() {
+  const jours = Object.keys(postsParJour); // on garde les 60 derniers jours
+  const enDate = (j) => { const [d, m, a] = j.split('/'); return `${a}${m}${d}`; };
+  for (const j of jours.sort((x, y) => enDate(x).localeCompare(enDate(y))).slice(0, Math.max(jours.length - 60, 0))) delete postsParJour[j];
+  ecriturePosts = ecriturePosts.then(() => sauverJson(FICHIER_POSTS, postsParJour)).catch((e) => console.error('Sauvegarde des posts :', e.message));
+  return ecriturePosts;
+}
+
+client.on('messageCreate', async (message) => {
+  try {
+    if (message.author.bot || !message.guild || message.channel.topic !== `accueil:${message.author.id}`) return;
+    const liens = [...message.content.matchAll(/https?:\/\/[^\s<>]+/gi)].map((m) => m[0]);
+    if (!liens.length) return;
+    const duJour = (postsParJour[dateEnDecalage(0)] ||= {});
+    duJour[message.author.id] = [...new Set([...(duJour[message.author.id] || []), ...liens])];
+    await sauverPosts();
+    await message.react('✅');
+  } catch (e) {
+    console.error('Lien de post :', e.message);
+  }
+});
+
+// Combien de liens chaque VA a envoyés un jour donné, et qui n'a rien envoyé
+async function bilanPosts(jour, enCours = false) {
+  const attendus = cfg.heuresPosts.length;
+  const duJour = postsParJour[jour] || {};
+  const vas = (await salonsDesVA()).map(({ membre }) => ({ nom: membre.displayName, n: (duJour[membre.id] || []).length }));
+  const titre = `📋 **Liens de posts du ${jour}**${enCours ? ' _(journée en cours)_' : ''}`;
+  if (!vas.length) return `${titre}\n_Aucun VA n’a de salon d’accueil._`;
+  const lignes = vas.filter((v) => v.n).sort((a, b) => b.n - a.n)
+    .map((v) => `• ${v.nom} : **${v.n}**${attendus ? `/${attendus}` : ''} lien(s) ${attendus && v.n < attendus ? '⚠️' : '✅'}`);
+  const rien = vas.filter((v) => !v.n).map((v) => v.nom);
+  return titre + '\n' + (lignes.length ? lignes.join('\n') : '_Aucun lien reçu._') +
+    (rien.length ? `\n❌ **Aucun lien envoyé :** ${rien.join(', ')}` : '');
+}
+
 // ---------- Démarrage ----------
 client.once('clientReady', async () => {
   console.log(`✅ Bot connecté en tant que ${client.user.tag}`);
@@ -1003,6 +1046,14 @@ client.once('clientReady', async () => {
   console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
   demarrerTelegram().catch((e) => console.error('Telegram :', e.message)); // tourne en continu, en parallèle
   programmerRappelsDePosts();
+
+  // Bilan complet des liens de posts de la veille dans #bot-admin (après la dernière demande de lien)
+  if (cfg.heuresPosts.length) {
+    const [hP, mP] = cfg.heureStats.split(':');
+    cron.schedule(`${parseInt(mP, 10)} ${parseInt(hP, 10)} * * *`, async () => {
+      try { await log(await bilanPosts(dateEnDecalage(-1))); } catch (e) { console.error('Bilan des posts :', e.message); }
+    }, { timezone: cfg.fuseau });
+  }
   console.log(ffmpegPath && fs.existsSync(ffmpegPath)
     ? '🧼 ffmpeg prêt : les vidéos seront nettoyées'
     : '⚠️ ffmpeg introuvable : les vidéos seront envoyées sans nettoyage');
