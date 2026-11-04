@@ -175,6 +175,14 @@ Les nouveaux liens ressembleront alors à `ton-domaine.s.gy/maeva-johnson-k3x9` 
 Crée un salon (par ex. `#lien-tracking`) visible par les VA, va dedans et tape **`/installer-tracking`** avec le marché (ex. **FR**). Un bouton **« Reçois mon lien tracking »** apparaît. Chaque VA qui clique reçoit **son lien personnel** pour ce marché (visible par lui seul) : c’est le même que celui livré avec ses vidéos, et il ne change jamais. Pour un autre marché, refais la commande avec **US**, etc.
 
 
+### 🎬 Rappels de posts dans le salon de chaque VA
+Dans le salon privé de chaque VA (catégorie **Accueil**), le bot le mentionne à **16h, 19h et 22h** pour qu’il poste un réel, puis **1 heure après** (17h, 20h, 23h) lui demande d’envoyer le lien du post. Seuls les salons dont le membre a le rôle **VA** reçoivent ces messages (pas les arrivants pas encore acceptés). Réglages facultatifs dans `.env` :
+```
+HEURES_POSTS=16:00,19:00,22:00     (vide = aucun rappel)
+DELAI_DEMANDE_LIEN=60              (minutes ; 0 = ne pas demander le lien)
+RESEAU_POSTS=Instagram
+```
+
 ### 📊 Daily stat dans `#daily-stat`
 Ajoute dans `.env` l’identifiant du salon `#daily-stat` (clic droit sur le salon → *Copier l’identifiant*) :
 ```

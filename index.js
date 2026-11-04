@@ -41,6 +41,9 @@ const cfg = {
   paysEligibles: (process.env.PAYS_ELIGIBLES || 'US,CA,GB,FR,CH').split(/[\s,;]+/)
     .map((p) => p.trim().toUpperCase()).filter((p) => /^[A-Z]{2}$/.test(p)),
   prixParClic: prixLu(process.env.PRIX_PAR_CLIC, 0.04),
+  heuresPosts: (process.env.HEURES_POSTS ?? '16:00,19:00,22:00').split(/[\s,;]+/).filter((h) => /^\d{1,2}:\d{2}$/.test(h)),
+  delaiDemandeLien: parseInt(process.env.DELAI_DEMANDE_LIEN || '60', 10),
+  reseauPosts: (process.env.RESEAU_POSTS || 'Instagram').trim(),
   telegramToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
   telegramCanalId: (process.env.TELEGRAM_CANAL_ID || '').trim() || null,
   googleApiKey: process.env.GOOGLE_API_KEY,
@@ -864,6 +867,78 @@ async function envoyerBilan(remiseAZero) {
   return texte;
 }
 
+// ---------- Rappels de posts dans le salon privé de chaque VA (catégorie Accueil) ----------
+// À chaque heure de HEURES_POSTS, le bot mentionne le VA dans son salon pour qu'il poste un réel,
+// puis DELAI_DEMANDE_LIEN minutes plus tard, il lui demande le lien du post.
+// Seuls les salons dont le membre a le rôle VA sont concernés (pas les arrivants pas encore acceptés).
+const TEXTES_RAPPEL = [
+  (va, h) => `${va} il est ${h} ⏰ c’est l’heure de poster un réel sur ton compte ${cfg.reseauPosts} !`,
+  (va, h) => `${va} petit rappel de ${h} 🎬 : publie ton réel sur ${cfg.reseauPosts} maintenant. On compte sur toi 💪`,
+  (va, h) => `${va} c’est l’heure ⏰ (${h}) : un réel à poster sur ton compte ${cfg.reseauPosts}, c’est parti !`,
+];
+const TEXTES_DEMANDE_LIEN = [
+  (va, h) => `Hello ${va} ! 🔗 Peux-tu déposer ici le lien du réel que tu as publié à ${h} ?`,
+  (va, h) => `${va} as-tu posté ton réel de ${h} ? Envoie ici le lien du post, merci 🙏`,
+];
+
+// « 16:00 » -> « 16h », « 16:30 » -> « 16h30 »
+function heureLisible(hhmm) {
+  const [h, m] = hhmm.split(':').map(Number);
+  return `${h}h${m ? String(m).padStart(2, '0') : ''}`;
+}
+
+// Heure + minutes, en restant dans la journée : (« 23:30 », 60) -> [0, 30]
+function heurePlus(hhmm, minutes) {
+  const [h, m] = hhmm.split(':').map(Number);
+  const total = (((h * 60 + m + minutes) % 1440) + 1440) % 1440;
+  return [Math.floor(total / 60), total % 60];
+}
+
+// Salons d'accueil (sujet « accueil:<id> ») dont le membre est encore là et a le rôle VA
+async function salonsDesVA() {
+  const guild = await client.guilds.fetch(cfg.guildId);
+  const [salons] = await Promise.all([guild.channels.fetch(), guild.members.fetch()]);
+  const resultat = [];
+  for (const salon of salons.values()) {
+    const id = salon?.topic?.startsWith('accueil:') && salon.topic.slice('accueil:'.length);
+    const membre = id && guild.members.cache.get(id);
+    if (membre?.roles.cache.has(cfg.vaRoleId)) resultat.push({ salon, membre });
+  }
+  return resultat;
+}
+
+async function envoyerAuxVA(textes, heure) {
+  const cibles = await salonsDesVA();
+  for (const { salon, membre } of cibles) {
+    const texte = textes[Math.floor(Math.random() * textes.length)](`${membre}`, heureLisible(heure));
+    try {
+      await salon.send({ content: texte, allowedMentions: { users: [membre.id] } });
+    } catch (e) {
+      console.error(`Rappel de post (#${salon.name}) :`, e.message);
+    }
+  }
+  return cibles.length;
+}
+
+function programmerRappelsDePosts() {
+  for (const heure of cfg.heuresPosts) {
+    const [h, m] = heure.split(':').map(Number);
+    cron.schedule(`${m} ${h} * * *`, () => {
+      envoyerAuxVA(TEXTES_RAPPEL, heure).catch((e) => console.error('Rappel de post :', e.message));
+    }, { timezone: cfg.fuseau });
+    if (cfg.delaiDemandeLien > 0) {
+      const [h2, m2] = heurePlus(heure, cfg.delaiDemandeLien);
+      cron.schedule(`${m2} ${h2} * * *`, () => {
+        envoyerAuxVA(TEXTES_DEMANDE_LIEN, heure).catch((e) => console.error('Demande de lien :', e.message));
+      }, { timezone: cfg.fuseau });
+    }
+  }
+  if (cfg.heuresPosts.length) {
+    console.log(`🎬 Rappels de posts dans les salons des VA à ${cfg.heuresPosts.map(heureLisible).join(', ')}` +
+      (cfg.delaiDemandeLien > 0 ? `, demande du lien ${cfg.delaiDemandeLien} min après` : ''));
+  }
+}
+
 // ---------- Démarrage ----------
 client.once('clientReady', async () => {
   console.log(`✅ Bot connecté en tant que ${client.user.tag}`);
@@ -927,6 +1002,7 @@ client.once('clientReady', async () => {
 
   console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
   demarrerTelegram().catch((e) => console.error('Telegram :', e.message)); // tourne en continu, en parallèle
+  programmerRappelsDePosts();
   console.log(ffmpegPath && fs.existsSync(ffmpegPath)
     ? '🧼 ffmpeg prêt : les vidéos seront nettoyées'
     : '⚠️ ffmpeg introuvable : les vidéos seront envoyées sans nettoyage');
