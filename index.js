@@ -35,6 +35,7 @@ const cfg = {
   shortioKey: process.env.SHORTIO_API_KEY,
   shortioDomain: process.env.SHORTIO_DOMAIN,
   statsChannelId: process.env.STATS_CHANNEL_ID || null,
+  nomModele: (process.env.NOM_MODELE || '').trim(),
   lienDestination: process.env.LIEN_DESTINATION,
   googleApiKey: process.env.GOOGLE_API_KEY,
   driveDossierId: idDossierDrive(process.env.GDRIVE_DOSSIER),
@@ -295,26 +296,49 @@ async function obtenirLienDuVA(member, marche, cle) {
     idsShortio.delete(ancien);
     await log(`🔁 Le lien Short.io de ${member} (${marche}) n’existe plus dans Short.io (${ancien}) : un nouveau lien va être créé. Ses anciens clics sont perdus.`);
   }
-  const lien = await creerLienShortio(`${member.displayName} — ${marche}`);
+  // Avec NOM_MODELE : lien « domaine/maeva-johnson-k3x9 » et titre « Maeva Johnson — VA — FR » dans Short.io.
+  // Le nom du VA n'apparaît jamais dans le lien lui-même (les fans le voient).
+  const titre = cfg.nomModele ? `${cfg.nomModele} — ${member.displayName} — ${marche}` : `${member.displayName} — ${marche}`;
+  const lien = await creerLienShortio(titre, cfg.nomModele ? slugifier(cfg.nomModele) : '');
   if (!lien) return { lien: null, nouveau: false };
   liensVA[cle] = { lien, nom: member.displayName, date: new Date().toISOString() };
   await sauverLiensVA();
   return { lien, nouveau: true };
 }
 
-// Crée un lien de suivi Short.io (facultatif)
-async function creerLienShortio(titre) {
+// « Maeva Johnson » -> « maeva-johnson » (sans accents ni espaces, pour la fin du lien)
+function slugifier(texte) {
+  return texte.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+}
+
+// Petit code unique au hasard (sans 0/o, 1/l/i, faciles à confondre)
+function codeAuHasard(longueur = 4) {
+  const lettres = 'abcdefghjkmnpqrstuvwxyz23456789';
+  return Array.from({ length: longueur }, () => lettres[Math.floor(Math.random() * lettres.length)]).join('');
+}
+
+// Crée un lien de suivi Short.io (facultatif). Avec un préfixe, la fin du lien est « préfixe-code ».
+async function creerLienShortio(titre, prefixe = '') {
   if (!cfg.shortioKey || !cfg.shortioDomain || !cfg.lienDestination) return null;
-  try {
-    const r = await fetch('https://api.short.io/links', {
-      method: 'POST',
-      headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ domain: cfg.shortioDomain, originalURL: cfg.lienDestination, title: titre, allowDuplicates: true }),
-    });
-    if (!r.ok) { console.error('Short.io erreur', r.status, await r.text()); return null; }
-    const d = await r.json();
-    return d.shortURL || null;
-  } catch (e) { console.error('Short.io :', e.message); return null; }
+  for (let essai = 0; essai < 5; essai++) {
+    const corps = { domain: cfg.shortioDomain, originalURL: cfg.lienDestination, title: titre, allowDuplicates: true };
+    if (prefixe) corps.path = `${prefixe}-${codeAuHasard()}`;
+    try {
+      const r = await fetch('https://api.short.io/links', {
+        method: 'POST',
+        headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(corps),
+      });
+      if (r.ok) return (await r.json()).shortURL || null;
+      const texte = await r.text();
+      if (prefixe && (r.status === 409 || /exist/i.test(texte))) continue; // ce code est déjà pris : on en tire un autre
+      console.error('Short.io erreur', r.status, texte);
+      return null;
+    } catch (e) { console.error('Short.io :', e.message); return null; }
+  }
+  console.error('Short.io : impossible de trouver une fin de lien libre');
+  return null;
 }
 
 // ---------- Statistiques de clics Short.io (bilan dans #daily-stat et commande /stats) ----------

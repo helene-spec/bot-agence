@@ -162,6 +162,12 @@ LIEN_DESTINATION=https://t.me/...    (où le lien doit mener)
 
 Chaque VA reçoit alors **son propre lien**, créé à sa première vidéo puis toujours le même (un par marché), nommé « Prénom — FR », pour voir ses clics dans Short.io. La liste est gardée dans `donnees/liens-va.json` (ne le supprime pas, sinon de nouveaux liens seraient créés).
 
+Pour que les liens portent le nom de la modèle, ajoute aussi dans `.env` :
+```
+NOM_MODELE=Maeva Johnson
+```
+Les nouveaux liens ressembleront alors à `ton-domaine.s.gy/maeva-johnson-k3x9` (le petit code à la fin est différent pour chaque VA). Le nom du VA n’apparaît pas dans le lien, seulement dans le titre visible dans Short.io : « Maeva Johnson — Hélène — FR ». Les liens déjà créés ne changent pas (ils sont peut-être déjà en bio).
+
 
 ### 🔗 Salon « lien tracking »
 Crée un salon (par ex. `#lien-tracking`) visible par les VA, va dedans et tape **`/installer-tracking`** avec le marché (ex. **FR**). Un bouton **« Reçois mon lien tracking »** apparaît. Chaque VA qui clique reçoit **son lien personnel** pour ce marché (visible par lui seul) : c’est le même que celui livré avec ses vidéos, et il ne change jamais. Pour un autre marché, refais la commande avec **US**, etc.
@@ -209,6 +215,5 @@ Au démarrage, le bot affiche `📁 Google Drive : N vidéo(s) du dossier à dis
 ---
 
 ## Pour plus tard (améliorations possibles)
-- Statistiques de clics Short.io automatiques dans `#daily-stat`
 - Un stock de vidéos séparé par marché (FR, US…)
 - Une commande `/fermer` pour archiver un salon d'accueil
