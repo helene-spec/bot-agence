@@ -81,6 +81,7 @@ const client = new Client({
 // ---------- Statistiques du jour (remises à zéro après le bilan) ----------
 const statsDuJour = new Map(); // id du VA -> nombre de vidéos prises
 const anticlic = new Map();    // id -> moment du dernier clic (anti double-clic)
+const anticlicStats = new Map(); // id -> moment de la dernière demande de statistiques
 
 // ---------- Verrou : évite que 2 VA reçoivent la même vidéo ----------
 let file = Promise.resolve();
@@ -597,15 +598,17 @@ async function statsShortio(lien, corps) {
   return r.json();
 }
 
-// periode : 'today' (aujourd'hui), 'yesterday' (hier) ou 'total' (depuis la création), dans le fuseau du bot
+// periode : 'today' (aujourd'hui), 'yesterday' (hier) ou 'total' (depuis la création), dans le fuseau du bot,
+// ou { period: 'custom', startDate: 'aaaa-mm-jj', endDate: 'aaaa-mm-jj' } (date de fin EXCLUE par Short.io)
 async function chiffresDuLien(lien, periode) {
-  const tous = await statsShortio(lien, { period: periode, skipTops: true });
+  const corpsPeriode = typeof periode === 'string' ? { period: periode } : periode;
+  const tous = await statsShortio(lien, { ...corpsPeriode, skipTops: true });
   const total = Number(tous.totalClicks) || 0;
   const humains = Math.min(Number(tous.humanClicks) || 0, total);
   let eligibles = 0;
   let pays = [];
   if (humains > 0 && cfg.paysEligibles.length) {
-    const elig = await statsShortio(lien, { period: periode, include: { human: true, countries: cfg.paysEligibles } });
+    const elig = await statsShortio(lien, { ...corpsPeriode, include: { human: true, countries: cfg.paysEligibles } });
     eligibles = Math.min(Number(elig.humanClicks) || 0, humains);
     pays = (elig.country || [])
       .filter((p) => cfg.paysEligibles.includes(String(p.country).toUpperCase()) && Number(p.score) > 0)
@@ -708,6 +711,100 @@ async function bilanClics(periode = 'today') {
       (periode === 'today' ? ' Le total « depuis la création » peut avoir quelques heures de retard.' : '') + '_',
   ].join('\n');
   return [titre, ...blocs, pied].join('\n\n');
+}
+
+// ---------- « Consulter mes clics » : chaque VA voit ses propres chiffres (boutons, réponse visible par lui seul) ----------
+// Jour du calendrier (fuseau du bot) décalé de n jours
+function jourDecale(n) {
+  const [j, m, a] = dateFr(Date.now()).split('/').map(Number);
+  const d = new Date(Date.UTC(a, m - 1, j + n, 12));
+  return {
+    ymd: d.toISOString().slice(0, 10),                                                            // 2026-11-04
+    court: d.toLocaleDateString('fr-FR', { timeZone: 'UTC', day: '2-digit', month: '2-digit' }), // 04/11
+    depuisLundi: (d.getUTCDay() + 6) % 7,                                                         // lundi = 0
+  };
+}
+
+function ymd(moment) {
+  return new Date(moment).toLocaleDateString('en-CA', { timeZone: cfg.fuseau }); // aaaa-mm-jj
+}
+
+// choix : 'today', 'yesterday', 'cycle' (lundi → aujourd'hui) ou 'dernier' (lundi → dimanche précédents)
+function periodeClics(choix) {
+  const auj = jourDecale(0);
+  if (choix === 'yesterday') {
+    const h = jourDecale(-1);
+    return { titre: `Hier (${h.court})`, corps: { period: 'yesterday' }, debut: h.ymd, fin: h.ymd };
+  }
+  const lundi = -auj.depuisLundi;
+  if (choix === 'cycle') {
+    const d = jourDecale(lundi);
+    return { titre: `Cycle actuel (lun. ${d.court} → aujourd’hui)`, corps: { period: 'custom', startDate: d.ymd, endDate: jourDecale(1).ymd }, debut: d.ymd, fin: auj.ymd };
+  }
+  if (choix === 'dernier') {
+    const d = jourDecale(lundi - 7);
+    const f = jourDecale(lundi - 1);
+    return { titre: `Dernier cycle payé (lun. ${d.court} → dim. ${f.court})`, corps: { period: 'custom', startDate: d.ymd, endDate: jourDecale(lundi).ymd }, debut: d.ymd, fin: f.ymd };
+  }
+  return { titre: `Aujourd’hui (${auj.court})`, corps: { period: 'today' }, debut: auj.ymd, fin: auj.ymd };
+}
+
+function abonnesEntre(cle, debut, fin) {
+  let nouveaux = 0;
+  let partis = 0;
+  for (const a of Object.values(abonnes[cle] || {})) {
+    const arrivee = ymd(a.arrivee);
+    if (arrivee >= debut && arrivee <= fin) nouveaux++;
+    if (a.depart && ymd(a.depart) >= debut && ymd(a.depart) <= fin) partis++;
+  }
+  return { nouveaux, partis };
+}
+
+const CHOIX_CLICS = ['today', 'yesterday', 'cycle', 'dernier'];
+
+// Réponse (visible par le VA seul) avec ses chiffres pour la période choisie, tous marchés confondus
+async function mesClics(member, choix, frais = false) {
+  const p = periodeClics(choix);
+  const cles = Object.keys(liensVA).filter((k) => k.startsWith(`${member.id}:`));
+  const actualiser = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`clics:refresh:${choix}`).setLabel('Actualiser').setEmoji('🔄').setStyle(ButtonStyle.Secondary));
+  if (!cles.length) {
+    return { content: '😕 Tu n’as pas encore de lien tracking : clique sur **« Reçois mon lien tracking »** dans le salon des liens, puis reviens ici.', embeds: [], components: [] };
+  }
+  const blocs = [];
+  let totalEligibles = 0;
+  for (const cle of cles) {
+    const info = liensVA[cle];
+    const marche = cle.split(':')[1] || '?';
+    if (frais) idsShortio.delete(info.lien);
+    try {
+      const c = await chiffresDuLien(info.lien, p.corps);
+      totalEligibles += c.eligibles;
+      const lignes = [
+        `🔗 **Marché ${marche}** — \`${new URL(info.lien).pathname}\``,
+        `👥 Clics humains : **${c.humains}**`,
+        `✅ Clics éligibles : **${c.eligibles}**`,
+        `❌ Clics non éligibles : **${c.nonEligibles}**`,
+        `💰 Montant : **${montant(c.eligibles)}**`,
+      ];
+      if (c.pays.length) lignes.push(`🌍 Pays éligibles : ${c.pays.join(', ')}`);
+      if (cfg.telegramToken) {
+        const s = abonnesEntre(cle, p.debut, p.fin);
+        lignes.push(`📲 Nouveaux abonnés : **${s.nouveaux}**${s.partis ? ` (partis : ${s.partis})` : ''}`);
+      }
+      if (beaucoupDeBots(c)) lignes.push(`⚠️ Beaucoup de clics de bots : ${c.bots}`);
+      blocs.push(lignes.join('\n'));
+    } catch (e) {
+      console.error(`Mes clics (${info.lien}) :`, e.message);
+      blocs.push(`🔗 **Marché ${marche}**\n❓ ${e.status === 404
+        ? 'ton lien a été supprimé dans Short.io : clique sur « Reçois mon lien tracking » pour en avoir un nouveau.'
+        : 'statistiques indisponibles pour le moment, réessaie dans quelques minutes.'}`);
+    }
+  }
+  const embed = new EmbedBuilder().setColor(0x5865f2).setTitle(`📊 Mes clics — ${p.titre}`)
+    .setDescription(blocs.join('\n\n') + (cles.length > 1 ? `\n\n💵 **Total : ${totalEligibles} clics éligibles · ${montant(totalEligibles)}**` : ''))
+    .setFooter({ text: `${montant(1).replace('$', '')} $ par clic éligible · pays : ${cfg.paysEligibles.join(', ')} · clics humains seulement · mis à jour à ${new Date().toLocaleTimeString('fr-FR', { timeZone: cfg.fuseau, hour: '2-digit', minute: '2-digit' })}` });
+  return { content: null, embeds: [embed], components: [actualiser] };
 }
 
 async function posterBilanClics(periode = 'yesterday') {
@@ -999,6 +1096,9 @@ client.once('clientReady', async () => {
       .setDescription('Poste le bouton « Reçois mon lien tracking » (dans ce salon)')
       .addStringOption((o) => o.setName('marche').setDescription('Ex : FR, US, ES').setRequired(true))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('installer-clics')
+      .setDescription('Poste le message « Consulter mes clics » avec ses boutons (dans ce salon)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('stock')
       .setDescription('Combien de vidéos restent à distribuer')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -1105,6 +1205,30 @@ client.on('interactionCreate', async (interaction) => {
         return interaction.reply({ content: '✅ Bouton de lien tracking installé.', flags: MessageFlags.Ephemeral });
       }
 
+      if (nom === 'installer-clics') {
+        const boutons = [
+          ['clics:today', 'Aujourd’hui', '📅', ButtonStyle.Primary],
+          ['clics:yesterday', 'Hier', '🕐', ButtonStyle.Secondary],
+          ['clics:cycle', 'Cycle actuel', '📆', ButtonStyle.Success],
+          ['clics:dernier', 'Dernier cycle payé', '💰', ButtonStyle.Success],
+          ['clics:refresh', 'Actualiser', '🔄', ButtonStyle.Secondary],
+        ].map(([id, label, emoji, style]) => new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(style));
+        await interaction.channel.send({
+          content:
+            '📊 **CONSULTER MES CLICS**\n\n' +
+            'Bienvenue dans votre espace statistiques.\n\n' +
+            'Utilisez les boutons ci-dessous pour consulter vos clics Short.io :\n\n' +
+            '📅 **Aujourd’hui** → statistiques du jour\n' +
+            '🕐 **Hier** → statistiques de la veille\n' +
+            '📆 **Cycle actuel** → lundi jusqu’à aujourd’hui\n' +
+            '💰 **Dernier cycle payé** → lundi → dimanche précédent\n' +
+            '🔄 **Actualiser** → mettre à jour les statistiques\n\n' +
+            'Les résultats sont affichés **uniquement pour vous**.',
+          components: [new ActionRowBuilder().addComponents(boutons)],
+        });
+        return interaction.reply({ content: '✅ Message « Consulter mes clics » installé.', flags: MessageFlags.Ephemeral });
+      }
+
       if (nom === 'stock') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const n = (await videosDisponibles()).length;
@@ -1166,6 +1290,27 @@ client.on('interactionCreate', async (interaction) => {
       });
       await log(`👋 Nouveau salon d’accueil pour ${user} : ${salon}`);
       return interaction.editReply(`✅ Ton salon privé est prêt : ${salon}`);
+    }
+
+    // ===== Boutons « Consulter mes clics » : chiffres du VA, visibles par lui seul =====
+    if (interaction.customId.startsWith('clics:')) {
+      if (!estVA(interaction.member)) {
+        return interaction.reply({ content: '⛔ Ces boutons sont réservés aux VA.', flags: MessageFlags.Ephemeral });
+      }
+      const [, action, choixActualise] = interaction.customId.split(':');
+      const dernier = anticlicStats.get(interaction.user.id) || 0;
+      if (Date.now() - dernier < 5_000) {
+        return interaction.reply({ content: '⏳ Attends quelques secondes entre deux demandes.', flags: MessageFlags.Ephemeral });
+      }
+      anticlicStats.set(interaction.user.id, Date.now());
+      if (action === 'refresh' && CHOIX_CLICS.includes(choixActualise)) {
+        // « Actualiser » sous une réponse déjà affichée : on met à jour cette réponse
+        await interaction.deferUpdate();
+        return interaction.editReply(await mesClics(interaction.member, choixActualise, true));
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const choix = CHOIX_CLICS.includes(action) ? action : 'today'; // « Actualiser » du message principal = aujourd'hui, à jour
+      return interaction.editReply(await mesClics(interaction.member, choix, action === 'refresh'));
     }
 
     // ===== Bouton « Reçois mon lien tracking » : donne le lien Short.io personnel du VA =====
