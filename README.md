@@ -175,14 +175,28 @@ Les nouveaux liens ressembleront alors à `ton-domaine.s.gy/maeva-johnson-k3x9` 
 Crée un salon (par ex. `#lien-tracking`) visible par les VA, va dedans et tape **`/installer-tracking`** avec le marché (ex. **FR**). Un bouton **« Reçois mon lien tracking »** apparaît. Chaque VA qui clique reçoit **son lien personnel** pour ce marché (visible par lui seul) : c’est le même que celui livré avec ses vidéos, et il ne change jamais. Pour un autre marché, refais la commande avec **US**, etc.
 
 
-### 📈 Bilan des clics dans `#daily-stat`
+### 📊 Daily stat dans `#daily-stat`
 Ajoute dans `.env` l’identifiant du salon `#daily-stat` (clic droit sur le salon → *Copier l’identifiant*) :
 ```
 STATS_CHANNEL_ID=identifiant_du_salon_daily-stat
 ```
-Chaque soir à `HEURE_BILAN`, le bot y poste, pour chaque VA et chaque marché : les clics humains, les clics de bots et le total, **du jour** et **depuis la création** de son lien, classés du meilleur au moins bon. Un ⚠️ signale un VA avec beaucoup de clics de bots (au moins 5, et autant ou plus que de clics humains).
-La commande **`/stats`** (admins) affiche ce bilan à tout moment.
-_Le total « depuis la création » de Short.io peut avoir quelques heures de retard sur les clics les plus récents._
+Chaque nuit à **00:05**, le bot y poste le bilan de **la journée d’hier**, un bloc par VA et par marché : clics humains, clics éligibles (clics humains venant des pays payés), clics non éligibles, **montant** (clics éligibles × prix par clic), pays éligibles, et le total depuis la création. Les VA sont classés du plus gros montant au plus petit. Les clics de bots ne sont jamais comptés comme éligibles. La commande **`/stats`** (admins) affiche ce bilan à tout moment (aujourd’hui ou hier), visible par toi seule.
+
+Réglages facultatifs dans `.env` (valeurs par défaut ci-dessous) :
+```
+HEURE_STATS=00:05
+PAYS_ELIGIBLES=US,CA,GB,FR,CH     (codes pays à 2 lettres, séparés par des virgules)
+PRIX_PAR_CLIC=0.04                (250 clics = 10 $)
+```
+
+### 📲 Abonnés amenés par chaque VA dans le canal Telegram (facultatif)
+Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short.io (qui ne change pas) mène dessus, et le bot compte les personnes qui rejoignent le canal par ce lien. Les abonnés sont seulement affichés dans le daily stat (« Nouveaux abonnés », « partis »), rien n’est payé dessus.
+1. Sur Telegram, ouvre **@BotFather** → `/newbot` → choisis un nom et un identifiant (finissant par `bot`). Il te donne un **token** : ne le donne à personne.
+2. Dans `.env`, ajoute : `TELEGRAM_BOT_TOKEN=le_token`, puis relance `demarrer.bat`.
+3. Dans ton canal Telegram : *Administrateurs* → *Ajouter un administrateur* → cherche ton bot → laisse au moins **« Inviter des utilisateurs via un lien »** (« Ajouter des abonnés ») → *Enregistrer*.
+4. Le bot écrit dans `#bot-admin` qu’il a trouvé le canal, puis redirige les liens des VA vers leur invitation personnelle.
+
+À savoir : le comptage commence à la mise en place ; seuls les abonnés passés par le lien d’un VA sont comptés ; une même personne n’est comptée qu’une fois ; si le PC est éteint, Telegram garde les arrivées 24 h. La liste est gardée dans `donnees/abonnes.json` (ne le supprime pas).
 
 ---
 

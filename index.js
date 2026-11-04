@@ -37,9 +37,21 @@ const cfg = {
   statsChannelId: process.env.STATS_CHANNEL_ID || null,
   nomModele: (process.env.NOM_MODELE || '').trim(),
   lienDestination: process.env.LIEN_DESTINATION,
+  heureStats: process.env.HEURE_STATS || '00:05',
+  paysEligibles: (process.env.PAYS_ELIGIBLES || 'US,CA,GB,FR,CH').split(/[\s,;]+/)
+    .map((p) => p.trim().toUpperCase()).filter((p) => /^[A-Z]{2}$/.test(p)),
+  prixParClic: prixLu(process.env.PRIX_PAR_CLIC, 0.04),
+  telegramToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
+  telegramCanalId: (process.env.TELEGRAM_CANAL_ID || '').trim() || null,
   googleApiKey: process.env.GOOGLE_API_KEY,
   driveDossierId: idDossierDrive(process.env.GDRIVE_DOSSIER),
 };
+
+// « 0,04 » ou « 0.04 » -> 0.04 (valeur par défaut si vide ou illisible)
+function prixLu(valeur, defaut) {
+  const n = parseFloat(String(valeur ?? '').replace(',', '.'));
+  return Number.isFinite(n) && n >= 0 ? n : defaut;
+}
 
 // Accepte le lien du dossier Google Drive ou directement son identifiant
 function idDossierDrive(valeur) {
@@ -300,9 +312,12 @@ async function obtenirLienDuVA(member, marche, cle) {
   // sauf si le domaine porte déjà son nom (maevajohnson.s.gy) : le lien reste alors court (maevajohnson.s.gy/k3x9).
   // Le nom du VA n'apparaît jamais dans le lien lui-même (les fans le voient).
   const titre = cfg.nomModele ? `${cfg.nomModele} — ${member.displayName} — ${marche}` : `${member.displayName} — ${marche}`;
-  const lien = await creerLienShortio(titre, prefixeDesLiens());
+  // Avec le bot Telegram : le lien mène au lien d'invitation personnel du VA (pour compter ses abonnés).
+  // S'il en avait déjà un (lien Short.io supprimé puis recréé), on le garde : ses abonnés restent comptés.
+  const invitation = await invitationDuVA(cle, member.displayName, marche);
+  const lien = await creerLienShortio(titre, prefixeDesLiens(), invitation || cfg.lienDestination);
   if (!lien) return { lien: null, nouveau: false };
-  liensVA[cle] = { lien, nom: member.displayName, date: new Date().toISOString() };
+  liensVA[cle] = { lien, nom: member.displayName, date: new Date().toISOString(), ...(invitation ? { invitation } : {}) };
   await sauverLiensVA();
   return { lien, nouveau: true };
 }
@@ -328,10 +343,10 @@ function codeAuHasard(longueur = 4) {
 }
 
 // Crée un lien de suivi Short.io (facultatif). Avec un préfixe, la fin du lien est « préfixe-code ».
-async function creerLienShortio(titre, prefixe = '') {
-  if (!cfg.shortioKey || !cfg.shortioDomain || !cfg.lienDestination) return null;
+async function creerLienShortio(titre, prefixe = '', destination = cfg.lienDestination) {
+  if (!cfg.shortioKey || !cfg.shortioDomain || !destination) return null;
   for (let essai = 0; essai < 5; essai++) {
-    const corps = { domain: cfg.shortioDomain, originalURL: cfg.lienDestination, title: titre, allowDuplicates: true };
+    const corps = { domain: cfg.shortioDomain, originalURL: destination, title: titre, allowDuplicates: true };
     if (prefixe) corps.path = `${prefixe}-${codeAuHasard()}`;
     try {
       const r = await fetch('https://api.short.io/links', {
@@ -350,9 +365,200 @@ async function creerLienShortio(titre, prefixe = '') {
   return null;
 }
 
+// ---------- Telegram : un lien d'invitation par VA, pour compter les abonnés qu'il amène dans le canal ----------
+// Le bot Telegram (créé avec @BotFather) doit être administrateur du canal, avec le droit « Inviter des
+// utilisateurs via un lien ». Telegram lui signale chaque arrivée avec le lien d'invitation utilisé.
+// Les abonnés sont seulement comptés (rien n'est payé dessus).
+const FICHIER_TELEGRAM = path.join(__dirname, 'donnees', 'telegram.json');
+const FICHIER_ABONNES = path.join(__dirname, 'donnees', 'abonnes.json');
+const etatTelegram = chargerJson(FICHIER_TELEGRAM, { offset: 0, canalId: null, canalNom: null, demandes: {} });
+const abonnes = chargerJson(FICHIER_ABONNES, {}); // "idDiscord:MARCHÉ" -> { idTelegram: { arrivee, depart } }
+
+function chargerJson(fichier, defaut) {
+  try {
+    return { ...defaut, ...JSON.parse(fs.readFileSync(fichier, 'utf8')) };
+  } catch (e) {
+    if (e.code === 'ENOENT') return defaut;
+    console.error(`❌ Le fichier ${fichier} est illisible (${e.message}). Corrige-le ou supprime-le.`);
+    process.exit(1);
+  }
+}
+
+async function sauverJson(fichier, donnees) {
+  await fs.promises.mkdir(path.dirname(fichier), { recursive: true });
+  const temporaire = fichier + '.tmp'; // écrit à côté puis remplace : jamais de fichier à moitié écrit
+  await fs.promises.writeFile(temporaire, JSON.stringify(donnees, null, 2));
+  await fs.promises.rename(temporaire, fichier);
+}
+
+function canalTelegram() {
+  return cfg.telegramCanalId || etatTelegram.canalId;
+}
+function telegramPret() {
+  return Boolean(cfg.telegramToken && canalTelegram());
+}
+
+async function appelTelegram(methode, params = {}) {
+  const r = await fetch(`https://api.telegram.org/bot${cfg.telegramToken}/${methode}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!d.ok) throw Object.assign(new Error(`Telegram : ${d.description || `erreur ${r.status}`}`), { status: d.error_code || r.status });
+  return d.result;
+}
+
+// Le lien d'invitation Telegram personnel du VA (créé la première fois), ou null sans bot Telegram
+async function invitationDuVA(cle, nom, marche) {
+  if (liensVA[cle]?.invitation) return liensVA[cle].invitation;
+  if (!telegramPret()) return null;
+  try {
+    const lien = await appelTelegram('createChatInviteLink', { chat_id: canalTelegram(), name: `${nom} — ${marche}`.slice(0, 32) });
+    return lien.invite_link;
+  } catch (e) {
+    console.error('Lien d’invitation Telegram :', e.message);
+    await log(`⚠️ Impossible de créer le lien d’invitation Telegram de ${nom} (${marche}) : ${e.message}. Vérifie que le bot Telegram est administrateur du canal avec le droit « Inviter des utilisateurs via un lien ».`);
+    return null;
+  }
+}
+
+// Change la destination d'un lien Short.io existant (le lien court, lui, ne change pas)
+async function modifierDestinationShortio(idLien, destination) {
+  const r = await fetch(`https://api.short.io/links/${encodeURIComponent(idLien)}`, {
+    method: 'POST',
+    headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ originalURL: destination }),
+  });
+  if (!r.ok) throw Object.assign(new Error(`Short.io a répondu ${r.status}`), { status: r.status });
+}
+
+// Les VA qui avaient déjà un lien Short.io reçoivent leur lien d'invitation, et leur lien Short.io est redirigé dessus
+async function brancherInvitations() {
+  if (!telegramPret() || !cfg.shortioKey) return;
+  let n = 0;
+  for (const [cle, info] of Object.entries(liensVA)) {
+    if (info.invitation) continue;
+    try {
+      const id = await idDuLien(info.lien); // lien supprimé : il sera recréé (avec invitation) au prochain clic du VA
+      const invitation = await invitationDuVA(cle, info.nom, cle.split(':')[1] || '?');
+      if (!invitation) continue;
+      await modifierDestinationShortio(id, invitation);
+      info.invitation = invitation;
+      await sauverLiensVA();
+      n++;
+    } catch (e) {
+      if (e.status !== 404) console.error(`Redirection vers l’invitation Telegram (${info.lien}) :`, e.message);
+    }
+  }
+  if (n) await log(`📲 ${n} lien(s) Short.io de VA redirigé(s) vers leur lien d’invitation Telegram personnel : leurs abonnés sont maintenant comptés.`);
+}
+
+const estMembre = (m) => ['creator', 'administrator', 'member'].includes(m?.status) || (m?.status === 'restricted' && m.is_member);
+
+async function traiterMajTelegram(u) {
+  // Le bot vient d'être ajouté comme administrateur d'un canal : on retient ce canal
+  if (u.my_chat_member) {
+    const { chat, new_chat_member: moi } = u.my_chat_member;
+    if (chat.type !== 'channel' || moi.status !== 'administrator' || cfg.telegramCanalId) return;
+    if (String(etatTelegram.canalId) === String(chat.id)) return;
+    etatTelegram.canalId = chat.id;
+    etatTelegram.canalNom = chat.title;
+    await sauverJson(FICHIER_TELEGRAM, etatTelegram);
+    await log(`📲 Bot Telegram administrateur du canal « ${chat.title} » : les abonnés amenés par chaque VA sont maintenant comptés.` +
+      (moi.can_invite_users ? '' : '\n⚠️ Il lui manque le droit « Inviter des utilisateurs via un lien » : ajoute-le dans les réglages des administrateurs du canal.'));
+    brancherInvitations().catch((e) => console.error('Telegram :', e.message));
+    return;
+  }
+
+  // Canal avec validation des demandes : on retient par quel lien la personne a demandé à entrer
+  if (u.chat_join_request) {
+    const { chat, from, invite_link: invitation } = u.chat_join_request;
+    if (String(chat.id) === String(canalTelegram()) && invitation?.invite_link) etatTelegram.demandes[from.id] = invitation.invite_link;
+    return;
+  }
+
+  if (!u.chat_member || String(u.chat_member.chat.id) !== String(canalTelegram())) return;
+  const { old_chat_member: avant, new_chat_member: apres, invite_link: invitation, date } = u.chat_member;
+  const idTelegram = apres.user.id;
+  const quand = new Date(date * 1000).toISOString();
+
+  if (!estMembre(avant) && estMembre(apres)) { // arrivée
+    const lien = invitation?.invite_link || etatTelegram.demandes[idTelegram];
+    delete etatTelegram.demandes[idTelegram];
+    const dejaCompte = Object.values(abonnes).filter((m) => m[idTelegram]);
+    if (dejaCompte.length) { // la même personne revient : elle n'est pas comptée deux fois
+      for (const m of dejaCompte) m[idTelegram].depart = null;
+    } else {
+      const cle = lien && Object.keys(liensVA).find((k) => liensVA[k].invitation === lien);
+      if (!cle) return; // pas venue par le lien d'un VA
+      (abonnes[cle] ||= {})[idTelegram] = { arrivee: quand, depart: null };
+    }
+    await sauverJson(FICHIER_ABONNES, abonnes);
+  } else if (estMembre(avant) && !estMembre(apres)) { // départ
+    let change = false;
+    for (const m of Object.values(abonnes)) {
+      if (m[idTelegram] && !m[idTelegram].depart) { m[idTelegram].depart = quand; change = true; }
+    }
+    if (change) await sauverJson(FICHIER_ABONNES, abonnes);
+  }
+}
+
+// Écoute Telegram en continu. Si le PC est éteint, Telegram garde les arrivées jusqu'à 24 h.
+async function demarrerTelegram() {
+  if (!cfg.telegramToken) return;
+  let moi;
+  try {
+    moi = await appelTelegram('getMe');
+  } catch (e) {
+    console.error(`⚠️ Bot Telegram : ${e.message} (vérifie TELEGRAM_BOT_TOKEN dans .env)`);
+    await log(`⚠️ Bot Telegram non connecté : ${e.message}. Vérifie TELEGRAM_BOT_TOKEN dans .env.`);
+    return;
+  }
+  console.log(`📲 Bot Telegram @${moi.username} connecté` + (canalTelegram()
+    ? ` (canal ${etatTelegram.canalNom || canalTelegram()})`
+    : ' — ajoute-le comme administrateur de ton canal pour compter les abonnés'));
+  if (telegramPret()) brancherInvitations().catch((e) => console.error('Telegram :', e.message));
+
+  for (;;) {
+    try {
+      const majs = await appelTelegram('getUpdates', {
+        offset: etatTelegram.offset,
+        timeout: 50,
+        allowed_updates: ['chat_member', 'chat_join_request', 'my_chat_member'],
+      });
+      for (const u of majs) {
+        try { await traiterMajTelegram(u); } catch (e) { console.error('Telegram (arrivée/départ) :', e.message); }
+        etatTelegram.offset = u.update_id + 1;
+      }
+      if (majs.length) await sauverJson(FICHIER_TELEGRAM, etatTelegram);
+    } catch (e) {
+      if (e.status === 401 || e.status === 404) {
+        await log(`⚠️ Bot Telegram arrêté : ${e.message}. Vérifie TELEGRAM_BOT_TOKEN dans .env.`);
+        return;
+      }
+      // 409 : ce bot Telegram est déjà utilisé par un autre programme (ou a un webhook)
+      console.error('Telegram :', e.message);
+      await new Promise((r) => setTimeout(r, 15_000));
+    }
+  }
+}
+
+// Abonnés amenés par un VA : un jour donné (« jj/mm/aaaa »), ou depuis le début (jour = null)
+function abonnesDuVA(cle, jour) {
+  let nouveaux = 0;
+  let partis = 0;
+  for (const a of Object.values(abonnes[cle] || {})) {
+    if (!jour || dateFr(a.arrivee) === jour) nouveaux++;
+    if (a.depart && (!jour || dateFr(a.depart) === jour)) partis++;
+  }
+  return { nouveaux, partis };
+}
+
 // ---------- Statistiques de clics Short.io (bilan dans #daily-stat et commande /stats) ----------
-// API officielle : GET https://api-v2.short.io/statistics/link/{id} renvoie totalClicks (tous les clics)
-// et humanClicks (clics humains). Clics de bots = totalClicks − humanClicks.
+// API officielle : POST https://statistics.short.io/statistics/link/{id} renvoie totalClicks (tous les clics)
+// et humanClicks (clics humains). Avec le filtre include { human: true, countries: [...] }, on obtient les
+// clics humains des pays éligibles, et leur répartition par pays. Clics de bots = totalClicks − humanClicks.
 const idsShortio = new Map(); // lien court -> identifiant Short.io du lien
 const SEUIL_BOTS = 5;         // ⚠️ si au moins 5 clics de bots ET autant ou plus de bots que d'humains
 
@@ -377,80 +583,134 @@ async function lienExiste(lien) {
   try { await idDuLien(lien); return true; } catch (e) { return e.status === 404 ? false : null; }
 }
 
-// periode : 'today' (aujourd'hui, dans le fuseau du bot) ou 'total' (depuis la création du lien)
-async function clicsDuLien(lien, periode) {
+async function statsShortio(lien, corps) {
   const id = await idDuLien(lien);
-  const d = await appelShortio(`https://api-v2.short.io/statistics/link/${encodeURIComponent(id)}?period=${periode}&tz=${encodeURIComponent(cfg.fuseau)}`);
-  const total = Number(d.totalClicks) || 0;
-  const humains = Math.min(Number(d.humanClicks) || 0, total);
-  return { total, humains, bots: total - humains };
+  const r = await fetch(`https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ tz: cfg.fuseau, ...corps }),
+  });
+  if (!r.ok) throw Object.assign(new Error(`Short.io a répondu ${r.status}`), { status: r.status });
+  return r.json();
+}
+
+// periode : 'today' (aujourd'hui), 'yesterday' (hier) ou 'total' (depuis la création), dans le fuseau du bot
+async function chiffresDuLien(lien, periode) {
+  const tous = await statsShortio(lien, { period: periode, skipTops: true });
+  const total = Number(tous.totalClicks) || 0;
+  const humains = Math.min(Number(tous.humanClicks) || 0, total);
+  let eligibles = 0;
+  let pays = [];
+  if (humains > 0 && cfg.paysEligibles.length) {
+    const elig = await statsShortio(lien, { period: periode, include: { human: true, countries: cfg.paysEligibles } });
+    eligibles = Math.min(Number(elig.humanClicks) || 0, humains);
+    pays = (elig.country || [])
+      .filter((p) => cfg.paysEligibles.includes(String(p.country).toUpperCase()) && Number(p.score) > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((p) => `${p.countryName || p.country} (${String(p.country).toUpperCase()}) : ${p.score}`);
+  }
+  return { total, humains, bots: total - humains, eligibles, nonEligibles: humains - eligibles, pays };
+}
+
+function montant(clicsEligibles) {
+  return `$${(clicsEligibles * cfg.prixParClic).toFixed(2)}`;
 }
 
 function beaucoupDeBots({ humains, bots }) {
   return bots >= SEUIL_BOTS && bots >= humains;
 }
 
-// Découpe un long texte en messages de moins de 2000 caractères (limite de Discord)
+function dateFr(moment) {
+  return new Date(moment).toLocaleDateString('fr-FR', { timeZone: cfg.fuseau });
+}
+
+// Date du jour décalée (-1 = hier), dans le fuseau du bot
+function dateEnDecalage(jours) {
+  const [j, m, a] = dateFr(Date.now()).split('/').map(Number);
+  return new Date(Date.UTC(a, m - 1, j + jours, 12)).toLocaleDateString('fr-FR', { timeZone: 'UTC' });
+}
+
+// Découpe un long texte en messages de moins de 2000 caractères (limite de Discord),
+// sans couper un bloc (paragraphe) en deux quand c'est possible
 function decouperMessage(texte, max = 1900) {
   const morceaux = [];
   let courant = '';
-  for (const ligne of texte.split('\n')) {
-    if (courant && (courant + '\n' + ligne).length > max) { morceaux.push(courant); courant = ligne; }
-    else courant = courant ? `${courant}\n${ligne}` : ligne;
+  const ajouter = (bout, sep) => {
+    if (courant && (courant + sep + bout).length > max) { morceaux.push(courant); courant = bout; }
+    else courant = courant ? courant + sep + bout : bout;
+  };
+  for (const bloc of texte.split('\n\n')) {
+    if (bloc.length <= max) ajouter(bloc, '\n\n');
+    else for (const ligne of bloc.split('\n')) ajouter(ligne, '\n');
   }
   if (courant) morceaux.push(courant);
   return morceaux;
 }
 
-async function bilanClics() {
-  const titre = `📈 **Clics des VA — ${dateDuJour()}**`;
+// periode : 'yesterday' (bilan automatique : journée complète d'hier) ou 'today' (journée en cours)
+async function bilanClics(periode = 'today') {
+  const jour = periode === 'yesterday' ? dateEnDecalage(-1) : dateEnDecalage(0);
+  const titre = `📊 **DAILY STAT — ${jour}**${periode === 'today' ? ' _(journée en cours)_' : ''}`;
   if (!cfg.shortioKey) return `${titre}\n⚠️ Short.io n’est pas configuré (SHORTIO_API_KEY vide dans .env).`;
   const entrees = Object.entries(liensVA);
-  if (!entrees.length) return `${titre}\n_Aucun VA n’a encore de lien personnel : il est créé la première fois qu’il clique sur « Je veux poster »._`;
+  if (!entrees.length) return `${titre}\n_Aucun VA n’a encore de lien personnel : il est créé la première fois qu’il clique sur « Je veux poster » ou « Reçois mon lien tracking »._`;
 
   const resultats = [];
   for (const [cle, info] of entrees) { // un lien après l'autre, pour ne pas surcharger l'API
     const marche = cle.split(':')[1] || '?';
     try {
-      const jour = await clicsDuLien(info.lien, 'today');
-      const depuis = await clicsDuLien(info.lien, 'total');
+      const j = await chiffresDuLien(info.lien, periode);
+      const d = await chiffresDuLien(info.lien, 'total');
       // Le total de Short.io a parfois quelques heures de retard : il ne peut pas être plus petit que le jour
-      depuis.total = Math.max(depuis.total, jour.total);
-      depuis.humains = Math.max(depuis.humains, jour.humains);
-      depuis.bots = Math.max(depuis.total - depuis.humains, 0);
-      resultats.push({ nom: info.nom, marche, jour, depuis });
+      d.eligibles = Math.max(d.eligibles, j.eligibles);
+      resultats.push({ cle, info, marche, j, d });
     } catch (e) {
       console.error(`Statistiques Short.io (${info.lien}) :`, e.message);
       if (e.status === 404) idsShortio.delete(info.lien);
       const erreur = e.status === 404
-        ? 'son lien a été supprimé dans Short.io, un nouveau sera créé à son prochain « Je veux poster »'
+        ? 'son lien a été supprimé dans Short.io, un nouveau sera créé à son prochain clic sur un bouton'
         : `statistiques indisponibles (${e.message})`;
-      resultats.push({ nom: info.nom, marche, erreur });
+      resultats.push({ cle, info, marche, erreur });
     }
   }
 
-  const ok = resultats.filter((r) => !r.erreur)
-    .sort((a, b) => b.jour.humains - a.jour.humains || b.depuis.humains - a.depuis.humains);
-  const lignes = ok.map((r, i) => {
-    const { jour: j, depuis: d } = r;
-    const alerte = beaucoupDeBots(j) || beaucoupDeBots(d) ? ' ⚠️' : '';
-    return `${i + 1}. **${r.nom} (${r.marche})** : ${j.humains} clics humains · ${j.bots} clics de bots · ${j.total} au total` +
-      ` — _depuis la création : ${d.humains} humains · ${d.bots} bots · ${d.total} au total_${alerte}`;
+  const avecTelegram = Boolean(cfg.telegramToken);
+  const ok = resultats.filter((r) => !r.erreur).sort((a, b) => b.j.eligibles - a.j.eligibles || b.j.humains - a.j.humains);
+  const blocs = ok.map(({ cle, info, marche, j, d }) => {
+    const lignes = [
+      `👤 **${info.nom}** (${marche})`,
+      `🔗 \`${new URL(info.lien).pathname}\``,
+      `👥 Clics humains : **${j.humains}**`,
+      `✅ Clics éligibles : **${j.eligibles}**`,
+      `❌ Clics non éligibles : **${j.nonEligibles}**`,
+      `💰 Montant : **${montant(j.eligibles)}**`,
+    ];
+    if (j.pays.length) lignes.push(`🌍 Pays éligibles : ${j.pays.join(', ')}`);
+    if (avecTelegram) {
+      const s = abonnesDuVA(cle, jour);
+      lignes.push(`📲 Nouveaux abonnés : **${s.nouveaux}**${s.partis ? ` (partis : ${s.partis})` : ''}`);
+    }
+    const totalAbonnes = avecTelegram ? ` · ${abonnesDuVA(cle, null).nouveaux} abonnés` : '';
+    lignes.push(`📅 _Depuis la création : ${d.eligibles} clics éligibles · ${montant(d.eligibles)}${totalAbonnes}_`);
+    if (beaucoupDeBots(j)) lignes.push(`⚠️ Beaucoup de clics de bots : ${j.bots} bots pour ${j.humains} humains`);
+    return lignes.join('\n');
   });
-  for (const r of resultats.filter((x) => x.erreur)) {
-    lignes.push(`❓ **${r.nom} (${r.marche})** : ${r.erreur}`);
-  }
-  const notes = ['', '_Clics de bots = clics totaux − clics humains, d’après Short.io. Le total « depuis la création » peut avoir quelques heures de retard._'];
-  if (lignes.some((l) => l.endsWith('⚠️'))) {
-    notes.push('⚠️ _= au moins ' + SEUIL_BOTS + ' clics de bots et autant ou plus que de clics humains (lien repris par des robots ou faux trafic ?)._');
-  }
-  return [titre, ...lignes, ...notes].join('\n');
+  for (const r of resultats.filter((x) => x.erreur)) blocs.push(`👤 **${r.info.nom}** (${r.marche})\n❓ ${r.erreur}`);
+
+  const totalEligibles = ok.reduce((s, r) => s + r.j.eligibles, 0);
+  const pied = [
+    `💵 **Total : ${totalEligibles} clics éligibles · ${montant(totalEligibles)}**`,
+    `_Tarif : ${montant(1).replace('$', '')} $ par clic éligible (250 clics = ${montant(250)}). Pays éligibles : ${cfg.paysEligibles.join(', ') || 'aucun'}.` +
+      ' Seuls les clics humains comptent, d’après Short.io (les clics de bots ne sont jamais payés).' +
+      (periode === 'today' ? ' Le total « depuis la création » peut avoir quelques heures de retard.' : '') + '_',
+  ].join('\n');
+  return [titre, ...blocs, pied].join('\n\n');
 }
 
-async function posterBilanClics() {
+async function posterBilanClics(periode = 'yesterday') {
   if (!cfg.statsChannelId) return;
   const ch = await client.channels.fetch(cfg.statsChannelId);
-  for (const morceau of decouperMessage(await bilanClics())) await ch.send({ content: morceau, allowedMentions: { parse: [] } });
+  for (const morceau of decouperMessage(await bilanClics(periode))) await ch.send({ content: morceau, allowedMentions: { parse: [] } });
 }
 
 // ---------- Nettoyage des vidéos (métadonnées + petites variations invisibles) ----------
@@ -628,7 +888,9 @@ client.once('clientReady', async () => {
       .setDescription('Voir le bilan des VA aujourd’hui')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('stats')
-      .setDescription('Voir les clics Short.io de chaque VA (aujourd’hui et depuis la création)')
+      .setDescription('Voir les clics, montants et abonnés de chaque VA')
+      .addStringOption((o) => o.setName('jour').setDescription('Par défaut : aujourd’hui')
+        .addChoices({ name: 'Aujourd’hui (en cours)', value: 'today' }, { name: 'Hier (journée complète)', value: 'yesterday' }))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
   ].map((c) => c.toJSON());
   await guild.commands.set(commandes);
@@ -652,17 +914,19 @@ client.once('clientReady', async () => {
     try { await log(await envoyerBilan(true)); } catch (e) { console.error('Bilan :', e.message); }
   }, { timezone: cfg.fuseau });
 
-  // Bilan des clics Short.io dans #daily-stat, à la même heure
+  // Bilan des clics (et abonnés) de la veille dans #daily-stat, juste après minuit par défaut
   if (cfg.statsChannelId) {
-    cron.schedule(`${parseInt(mB, 10)} ${parseInt(hB, 10)} * * *`, async () => {
-      try { await posterBilanClics(); } catch (e) { console.error('Bilan des clics :', e.message); }
+    const [hS, mS] = cfg.heureStats.split(':');
+    cron.schedule(`${parseInt(mS, 10)} ${parseInt(hS, 10)} * * *`, async () => {
+      try { await posterBilanClics('yesterday'); } catch (e) { console.error('Bilan des clics :', e.message); }
     }, { timezone: cfg.fuseau });
-    console.log(`📈 Bilan des clics Short.io à ${cfg.heureBilan} dans le salon STATS_CHANNEL_ID`);
+    console.log(`📈 Daily stat (journée d’hier) à ${cfg.heureStats} dans le salon STATS_CHANNEL_ID — ${cfg.prixParClic} $ par clic éligible, pays : ${cfg.paysEligibles.join(', ')}`);
   } else {
     console.log('ℹ️ STATS_CHANNEL_ID vide : pas de bilan automatique des clics (la commande /stats marche quand même)');
   }
 
   console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
+  demarrerTelegram().catch((e) => console.error('Telegram :', e.message)); // tourne en continu, en parallèle
   console.log(ffmpegPath && fs.existsSync(ffmpegPath)
     ? '🧼 ffmpeg prêt : les vidéos seront nettoyées'
     : '⚠️ ffmpeg introuvable : les vidéos seront envoyées sans nettoyage');
@@ -730,7 +994,7 @@ client.on('interactionCreate', async (interaction) => {
           return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
         }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const [premier, ...suite] = decouperMessage(await bilanClics());
+        const [premier, ...suite] = decouperMessage(await bilanClics(interaction.options.getString('jour') || 'today'));
         await interaction.editReply({ content: premier, allowedMentions: { parse: [] } });
         for (const morceau of suite) await interaction.followUp({ content: morceau, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
         return;
