@@ -9,7 +9,7 @@ Ce guide te prend par la main, étape par étape. Compte **environ 1 heure** la 
 | 👋 **Accueil** | Un nouvel arrivant clique sur « Je commence » → un salon privé est créé pour lui, visible uniquement par lui et les admins. |
 | 🎬 **Distribution des vidéos** | Tu déposes tes vidéos (fichier ou lien) dans un salon caché `videos-stock`. Un VA clique sur « Je veux poster » → il reçoit la vidéo suivante (jamais la même que quelqu'un d'autre). Le bot coche ✅ la vidéo distribuée. |
 | 🧼 **Nettoyage des vidéos** | Avant l'envoi, le bot efface les métadonnées (date, appareil, GPS…), rend chaque copie unique (variations invisibles) et l'envoie en pièce jointe (moins de 10 Mo). |
-| 🔗 **Liens Short.io** (facultatif) | Chaque vidéo distribuée est livrée avec un lien de suivi unique, au nom du VA. |
+| 🔗 **Liens Short.io** (facultatif) | Chaque VA reçoit son lien de suivi personnel (un par marché), toujours le même, à mettre en bio. |
 | ⏰ **Rappel quotidien** | Chaque jour à l'heure choisie, le bot mentionne @VA pour rappeler de publier. |
 | 📊 **Bilan quotidien** | Chaque soir, dans `bot-admin` : combien de vidéos chaque VA a prises, et **qui n'a rien pris**. |
 | ⚠️ **Alerte stock** | Le bot te prévient quand il reste peu de vidéos. |
@@ -160,7 +160,17 @@ SHORTIO_DOMAIN=ton-domaine.short.gy  (ton domaine Short.io)
 LIEN_DESTINATION=https://t.me/...    (où le lien doit mener)
 ```
 
-Chaque VA reçoit alors un lien unique par vidéo, nommé « Prénom — FR — date », pour voir ses clics dans Short.io.
+Chaque VA reçoit alors **son propre lien**, créé à sa première vidéo puis toujours le même (un par marché), nommé « Prénom — FR », pour voir ses clics dans Short.io. La liste est gardée dans `donnees/liens-va.json` (ne le supprime pas, sinon de nouveaux liens seraient créés).
+
+
+### 📈 Bilan des clics dans `#daily-stat`
+Ajoute dans `.env` l’identifiant du salon `#daily-stat` (clic droit sur le salon → *Copier l’identifiant*) :
+```
+STATS_CHANNEL_ID=identifiant_du_salon_daily-stat
+```
+Chaque soir à `HEURE_BILAN`, le bot y poste, pour chaque VA et chaque marché : les clics humains, les clics de bots et le total, **du jour** et **depuis la création** de son lien, classés du meilleur au moins bon. Un ⚠️ signale un VA avec beaucoup de clics de bots (au moins 5, et autant ou plus que de clics humains).
+La commande **`/stats`** (admins) affiche ce bilan à tout moment.
+_Le total « depuis la création » de Short.io peut avoir quelques heures de retard sur les clics les plus récents._
 
 ---
 

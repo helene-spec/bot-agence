@@ -34,6 +34,7 @@ const cfg = {
   alerteStock: parseInt(process.env.ALERTE_STOCK || '5', 10),
   shortioKey: process.env.SHORTIO_API_KEY,
   shortioDomain: process.env.SHORTIO_DOMAIN,
+  statsChannelId: process.env.STATS_CHANNEL_ID || null,
   lienDestination: process.env.LIEN_DESTINATION,
   googleApiKey: process.env.GOOGLE_API_KEY,
   driveDossierId: idDossierDrive(process.env.GDRIVE_DOSSIER),
@@ -253,6 +254,38 @@ async function videosDisponibles() {
   return [...discord, ...drive].filter((v) => !vues.has(v.cle) && vues.add(v.cle));
 }
 
+// ---------- Lien Short.io personnel de chaque VA (un par VA et par marché, toujours le même) ----------
+const FICHIER_LIENS = path.join(__dirname, 'donnees', 'liens-va.json');
+const liensVA = chargerLiensVA(); // "idDiscord:MARCHÉ" -> { lien, nom, date }
+
+function chargerLiensVA() {
+  try {
+    return JSON.parse(fs.readFileSync(FICHIER_LIENS, 'utf8'));
+  } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    console.error(`❌ Le fichier ${FICHIER_LIENS} est illisible (${e.message}). Corrige-le ou supprime-le.`);
+    process.exit(1);
+  }
+}
+
+async function sauverLiensVA() {
+  await fs.promises.mkdir(path.dirname(FICHIER_LIENS), { recursive: true });
+  const temporaire = FICHIER_LIENS + '.tmp';
+  await fs.promises.writeFile(temporaire, JSON.stringify(liensVA, null, 2));
+  await fs.promises.rename(temporaire, FICHIER_LIENS);
+}
+
+// Renvoie { lien, nouveau } : le lien déjà attribué au VA, sinon en crée un
+async function lienDuVA(member, marche) {
+  const cle = `${member.id}:${marche}`;
+  if (liensVA[cle]) return { lien: liensVA[cle].lien, nouveau: false };
+  const lien = await creerLienShortio(`${member.displayName} — ${marche}`);
+  if (!lien) return { lien: null, nouveau: false };
+  liensVA[cle] = { lien, nom: member.displayName, date: new Date().toISOString() };
+  await sauverLiensVA();
+  return { lien, nouveau: true };
+}
+
 // Crée un lien de suivi Short.io (facultatif)
 async function creerLienShortio(titre) {
   if (!cfg.shortioKey || !cfg.shortioDomain || !cfg.lienDestination) return null;
@@ -266,6 +299,99 @@ async function creerLienShortio(titre) {
     const d = await r.json();
     return d.shortURL || null;
   } catch (e) { console.error('Short.io :', e.message); return null; }
+}
+
+// ---------- Statistiques de clics Short.io (bilan dans #daily-stat et commande /stats) ----------
+// API officielle : GET https://api-v2.short.io/statistics/link/{id} renvoie totalClicks (tous les clics)
+// et humanClicks (clics humains). Clics de bots = totalClicks − humanClicks.
+const idsShortio = new Map(); // lien court -> identifiant Short.io du lien
+const SEUIL_BOTS = 5;         // ⚠️ si au moins 5 clics de bots ET autant ou plus de bots que d'humains
+
+async function appelShortio(url) {
+  const r = await fetch(url, { headers: { authorization: cfg.shortioKey, accept: 'application/json' } });
+  if (!r.ok) throw new Error(`Short.io a répondu ${r.status}`);
+  return r.json();
+}
+
+async function idDuLien(lien) {
+  if (idsShortio.has(lien)) return idsShortio.get(lien);
+  const u = new URL(lien);
+  const d = await appelShortio(`https://api.short.io/links/expand?domain=${encodeURIComponent(u.hostname)}&path=${encodeURIComponent(u.pathname.slice(1))}`);
+  if (!d.idString) throw new Error('lien introuvable dans Short.io (supprimé ?)');
+  idsShortio.set(lien, d.idString);
+  return d.idString;
+}
+
+// periode : 'today' (aujourd'hui, dans le fuseau du bot) ou 'total' (depuis la création du lien)
+async function clicsDuLien(lien, periode) {
+  const id = await idDuLien(lien);
+  const d = await appelShortio(`https://api-v2.short.io/statistics/link/${encodeURIComponent(id)}?period=${periode}&tz=${encodeURIComponent(cfg.fuseau)}`);
+  const total = Number(d.totalClicks) || 0;
+  const humains = Math.min(Number(d.humanClicks) || 0, total);
+  return { total, humains, bots: total - humains };
+}
+
+function beaucoupDeBots({ humains, bots }) {
+  return bots >= SEUIL_BOTS && bots >= humains;
+}
+
+// Découpe un long texte en messages de moins de 2000 caractères (limite de Discord)
+function decouperMessage(texte, max = 1900) {
+  const morceaux = [];
+  let courant = '';
+  for (const ligne of texte.split('\n')) {
+    if (courant && (courant + '\n' + ligne).length > max) { morceaux.push(courant); courant = ligne; }
+    else courant = courant ? `${courant}\n${ligne}` : ligne;
+  }
+  if (courant) morceaux.push(courant);
+  return morceaux;
+}
+
+async function bilanClics() {
+  const titre = `📈 **Clics des VA — ${dateDuJour()}**`;
+  if (!cfg.shortioKey) return `${titre}\n⚠️ Short.io n’est pas configuré (SHORTIO_API_KEY vide dans .env).`;
+  const entrees = Object.entries(liensVA);
+  if (!entrees.length) return `${titre}\n_Aucun VA n’a encore de lien personnel : il est créé la première fois qu’il clique sur « Je veux poster »._`;
+
+  const resultats = [];
+  for (const [cle, info] of entrees) { // un lien après l'autre, pour ne pas surcharger l'API
+    const marche = cle.split(':')[1] || '?';
+    try {
+      const jour = await clicsDuLien(info.lien, 'today');
+      const depuis = await clicsDuLien(info.lien, 'total');
+      // Le total de Short.io a parfois quelques heures de retard : il ne peut pas être plus petit que le jour
+      depuis.total = Math.max(depuis.total, jour.total);
+      depuis.humains = Math.max(depuis.humains, jour.humains);
+      depuis.bots = Math.max(depuis.total - depuis.humains, 0);
+      resultats.push({ nom: info.nom, marche, jour, depuis });
+    } catch (e) {
+      console.error(`Statistiques Short.io (${info.lien}) :`, e.message);
+      resultats.push({ nom: info.nom, marche, erreur: e.message });
+    }
+  }
+
+  const ok = resultats.filter((r) => !r.erreur)
+    .sort((a, b) => b.jour.humains - a.jour.humains || b.depuis.humains - a.depuis.humains);
+  const lignes = ok.map((r, i) => {
+    const { jour: j, depuis: d } = r;
+    const alerte = beaucoupDeBots(j) || beaucoupDeBots(d) ? ' ⚠️' : '';
+    return `${i + 1}. **${r.nom} (${r.marche})** : ${j.humains} clics humains · ${j.bots} clics de bots · ${j.total} au total` +
+      ` — _depuis la création : ${d.humains} humains · ${d.bots} bots · ${d.total} au total_${alerte}`;
+  });
+  for (const r of resultats.filter((x) => x.erreur)) {
+    lignes.push(`❓ **${r.nom} (${r.marche})** : statistiques indisponibles (${r.erreur})`);
+  }
+  const notes = ['', '_Clics de bots = clics totaux − clics humains, d’après Short.io. Le total « depuis la création » peut avoir quelques heures de retard._'];
+  if (lignes.some((l) => l.endsWith('⚠️'))) {
+    notes.push('⚠️ _= au moins ' + SEUIL_BOTS + ' clics de bots et autant ou plus que de clics humains (lien repris par des robots ou faux trafic ?)._');
+  }
+  return [titre, ...lignes, ...notes].join('\n');
+}
+
+async function posterBilanClics() {
+  if (!cfg.statsChannelId) return;
+  const ch = await client.channels.fetch(cfg.statsChannelId);
+  for (const morceau of decouperMessage(await bilanClics())) await ch.send({ content: morceau, allowedMentions: { parse: [] } });
 }
 
 // ---------- Nettoyage des vidéos (métadonnées + petites variations invisibles) ----------
@@ -438,6 +564,9 @@ client.once('clientReady', async () => {
     new SlashCommandBuilder().setName('bilan')
       .setDescription('Voir le bilan des VA aujourd’hui')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('stats')
+      .setDescription('Voir les clics Short.io de chaque VA (aujourd’hui et depuis la création)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
   ].map((c) => c.toJSON());
   await guild.commands.set(commandes);
   console.log('✅ Commandes installées');
@@ -459,6 +588,16 @@ client.once('clientReady', async () => {
   cron.schedule(`${parseInt(mB, 10)} ${parseInt(hB, 10)} * * *`, async () => {
     try { await log(await envoyerBilan(true)); } catch (e) { console.error('Bilan :', e.message); }
   }, { timezone: cfg.fuseau });
+
+  // Bilan des clics Short.io dans #daily-stat, à la même heure
+  if (cfg.statsChannelId) {
+    cron.schedule(`${parseInt(mB, 10)} ${parseInt(hB, 10)} * * *`, async () => {
+      try { await posterBilanClics(); } catch (e) { console.error('Bilan des clics :', e.message); }
+    }, { timezone: cfg.fuseau });
+    console.log(`📈 Bilan des clics Short.io à ${cfg.heureBilan} dans le salon STATS_CHANNEL_ID`);
+  } else {
+    console.log('ℹ️ STATS_CHANNEL_ID vide : pas de bilan automatique des clics (la commande /stats marche quand même)');
+  }
 
   console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
   console.log(ffmpegPath && fs.existsSync(ffmpegPath)
@@ -511,6 +650,17 @@ client.on('interactionCreate', async (interaction) => {
       if (nom === 'bilan') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         return interaction.editReply(await envoyerBilan(false));
+      }
+
+      if (nom === 'stats') {
+        if (!estAdmin(interaction.member)) {
+          return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const [premier, ...suite] = decouperMessage(await bilanClics());
+        await interaction.editReply({ content: premier, allowedMentions: { parse: [] } });
+        for (const morceau of suite) await interaction.followUp({ content: morceau, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        return;
       }
     }
 
@@ -601,7 +751,7 @@ client.on('interactionCreate', async (interaction) => {
             return await interaction.editReply('😕 Impossible de récupérer cette vidéo (lien invalide). Les admins sont prévenus.');
           }
         }
-        const lien = await creerLienShortio(`${nomVA} — ${marche} — ${dateDuJour()}`);
+        const { lien, nouveau: lienNouveau } = await lienDuVA(interaction.member, marche);
 
         const embed = new EmbedBuilder().setColor(0x57f287).setTitle(`🎬 Ta vidéo (marché ${marche})`)
           .setDescription(
@@ -609,7 +759,7 @@ client.on('interactionCreate', async (interaction) => {
               ? 'Ta vidéo est en pièce jointe : télécharge-la, puis publie-la.\n'
               : '⚠️ La vidéo n’a pas pu être nettoyée : voici l’originale. Télécharge-la avec le bouton ci-dessous, puis publie-la.\n') +
             (video.legende ? `\n📝 **Légende proposée :**\n${video.legende}\n` : '') +
-            (lien ? `\n🔗 **Ton lien à mettre en bio / story :** ${lien}` : '') +
+            (lien ? `\n🔗 **Ton lien perso à mettre en bio / story (toujours le même) :** ${lien}` : '') +
             '\n\n⚠️ Ce message disparaîtra : télécharge la vidéo maintenant.'
           );
         const reponse = { content: null, embeds: [embed] };
@@ -622,7 +772,7 @@ client.on('interactionCreate', async (interaction) => {
         }
 
         statsDuJour.set(interaction.user.id, (statsDuJour.get(interaction.user.id) || 0) + 1);
-        await log(`📹 ${interaction.user} a pris une vidéo (marché ${marche}) ${propre ? '🧼' : '⚠️ non nettoyée'}${lien ? ` — lien : ${lien}` : ''} — reste **${restant}**`);
+        await log(`📹 ${interaction.user} a pris une vidéo (marché ${marche}) ${propre ? '🧼' : '⚠️ non nettoyée'}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''} — reste **${restant}**`);
         if (restant <= cfg.alerteStock) {
           await log(`⚠️ <@&${cfg.adminRoleId}> Stock bas : plus que **${restant}** vidéo(s).`);
         }
