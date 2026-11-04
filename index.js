@@ -277,8 +277,18 @@ async function sauverLiensVA() {
 
 // Renvoie { lien, nouveau } : le lien déjà attribué au VA, sinon en crée un.
 // Si son lien a été supprimé dans Short.io, un nouveau est créé (sinon le VA recevrait un lien mort).
-async function lienDuVA(member, marche) {
+// Deux demandes en même temps pour le même VA (double clic, vidéo + bouton tracking) partagent
+// la même réponse : jamais deux liens pour un même VA et un même marché.
+const liensEnCours = new Map(); // "idDiscord:MARCHÉ" -> demande en cours
+function lienDuVA(member, marche) {
   const cle = `${member.id}:${marche}`;
+  if (!liensEnCours.has(cle)) {
+    liensEnCours.set(cle, obtenirLienDuVA(member, marche, cle).finally(() => liensEnCours.delete(cle)));
+  }
+  return liensEnCours.get(cle);
+}
+
+async function obtenirLienDuVA(member, marche, cle) {
   if (liensVA[cle]) {
     const ancien = liensVA[cle].lien;
     if ((await lienExiste(ancien)) !== false) return { lien: ancien, nouveau: false };
@@ -574,6 +584,10 @@ client.once('clientReady', async () => {
       .setDescription('Poste le bouton « Je veux poster » (dans ce salon)')
       .addStringOption((o) => o.setName('marche').setDescription('Ex : FR, US, ES').setRequired(true))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('installer-tracking')
+      .setDescription('Poste le bouton « Reçois mon lien tracking » (dans ce salon)')
+      .addStringOption((o) => o.setName('marche').setDescription('Ex : FR, US, ES').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('stock')
       .setDescription('Combien de vidéos restent à distribuer')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -657,6 +671,16 @@ client.on('interactionCreate', async (interaction) => {
         return interaction.reply({ content: '✅ Bouton de posting installé.', flags: MessageFlags.Ephemeral });
       }
 
+      if (nom === 'installer-tracking') {
+        const marche = interaction.options.getString('marche').trim().toUpperCase();
+        const bouton = new ButtonBuilder().setCustomId(`tracking:${marche}`).setLabel('Reçois mon lien tracking').setEmoji('🔗').setStyle(ButtonStyle.Primary);
+        await interaction.channel.send({
+          content: `🔗 **Lien tracking — marché ${marche}**\nClique pour recevoir **ton lien personnel** à mettre en bio / story. C’est toujours le même : chaque clic dessus est compté pour toi.`,
+          components: [new ActionRowBuilder().addComponents(bouton)],
+        });
+        return interaction.reply({ content: '✅ Bouton de lien tracking installé.', flags: MessageFlags.Ephemeral });
+      }
+
       if (nom === 'stock') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const n = (await videosDisponibles()).length;
@@ -718,6 +742,31 @@ client.on('interactionCreate', async (interaction) => {
       });
       await log(`👋 Nouveau salon d’accueil pour ${user} : ${salon}`);
       return interaction.editReply(`✅ Ton salon privé est prêt : ${salon}`);
+    }
+
+    // ===== Bouton « Reçois mon lien tracking » : donne le lien Short.io personnel du VA =====
+    if (interaction.customId.startsWith('tracking:')) {
+      const marche = interaction.customId.split(':')[1];
+      if (!estVA(interaction.member)) {
+        return interaction.reply({ content: '⛔ Ce bouton est réservé aux VA.', flags: MessageFlags.Ephemeral });
+      }
+      if (!cfg.shortioKey || !cfg.shortioDomain || !cfg.lienDestination) {
+        return interaction.reply({ content: '⚠️ Les liens tracking ne sont pas encore configurés. Préviens un admin.', flags: MessageFlags.Ephemeral });
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const { lien, nouveau } = await lienDuVA(interaction.member, marche);
+      if (!lien) {
+        await log(`⚠️ Impossible de créer le lien tracking de ${interaction.user} (${marche}) : Short.io ne répond pas.`);
+        return interaction.editReply('😕 Impossible de créer ton lien pour le moment. Réessaie dans quelques minutes, les admins sont prévenus.');
+      }
+      if (nouveau) await log(`🔗 Nouveau lien tracking pour ${interaction.user} (${marche}) : ${lien}`);
+      const embed = new EmbedBuilder().setColor(0x5865f2).setTitle(`🔗 Ton lien tracking (marché ${marche})`)
+        .setDescription(
+          `**${lien}**\n\n` +
+          'Mets ce lien dans ta **bio** ou tes **stories**. C’est **toujours le même** : garde-le, tu peux recliquer sur le bouton pour le retrouver.\n' +
+          'Chaque clic dessus est compté pour toi dans le bilan des clics.'
+        );
+      return interaction.editReply({ embeds: [embed] });
     }
 
     // ===== Bouton « Je veux poster » : donne une vidéo =====

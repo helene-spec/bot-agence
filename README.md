@@ -163,6 +163,10 @@ LIEN_DESTINATION=https://t.me/...    (où le lien doit mener)
 Chaque VA reçoit alors **son propre lien**, créé à sa première vidéo puis toujours le même (un par marché), nommé « Prénom — FR », pour voir ses clics dans Short.io. La liste est gardée dans `donnees/liens-va.json` (ne le supprime pas, sinon de nouveaux liens seraient créés).
 
 
+### 🔗 Salon « lien tracking »
+Crée un salon (par ex. `#lien-tracking`) visible par les VA, va dedans et tape **`/installer-tracking`** avec le marché (ex. **FR**). Un bouton **« Reçois mon lien tracking »** apparaît. Chaque VA qui clique reçoit **son lien personnel** pour ce marché (visible par lui seul) : c’est le même que celui livré avec ses vidéos, et il ne change jamais. Pour un autre marché, refais la commande avec **US**, etc.
+
+
 ### 📈 Bilan des clics dans `#daily-stat`
 Ajoute dans `.env` l’identifiant du salon `#daily-stat` (clic droit sur le salon → *Copier l’identifiant*) :
 ```
