@@ -275,10 +275,16 @@ async function sauverLiensVA() {
   await fs.promises.rename(temporaire, FICHIER_LIENS);
 }
 
-// Renvoie { lien, nouveau } : le lien déjà attribué au VA, sinon en crée un
+// Renvoie { lien, nouveau } : le lien déjà attribué au VA, sinon en crée un.
+// Si son lien a été supprimé dans Short.io, un nouveau est créé (sinon le VA recevrait un lien mort).
 async function lienDuVA(member, marche) {
   const cle = `${member.id}:${marche}`;
-  if (liensVA[cle]) return { lien: liensVA[cle].lien, nouveau: false };
+  if (liensVA[cle]) {
+    const ancien = liensVA[cle].lien;
+    if ((await lienExiste(ancien)) !== false) return { lien: ancien, nouveau: false };
+    idsShortio.delete(ancien);
+    await log(`🔁 Le lien Short.io de ${member} (${marche}) n’existe plus dans Short.io (${ancien}) : un nouveau lien va être créé. Ses anciens clics sont perdus.`);
+  }
   const lien = await creerLienShortio(`${member.displayName} — ${marche}`);
   if (!lien) return { lien: null, nouveau: false };
   liensVA[cle] = { lien, nom: member.displayName, date: new Date().toISOString() };
@@ -309,7 +315,7 @@ const SEUIL_BOTS = 5;         // ⚠️ si au moins 5 clics de bots ET autant ou
 
 async function appelShortio(url) {
   const r = await fetch(url, { headers: { authorization: cfg.shortioKey, accept: 'application/json' } });
-  if (!r.ok) throw new Error(`Short.io a répondu ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(`Short.io a répondu ${r.status}`), { status: r.status });
   return r.json();
 }
 
@@ -317,9 +323,15 @@ async function idDuLien(lien) {
   if (idsShortio.has(lien)) return idsShortio.get(lien);
   const u = new URL(lien);
   const d = await appelShortio(`https://api.short.io/links/expand?domain=${encodeURIComponent(u.hostname)}&path=${encodeURIComponent(u.pathname.slice(1))}`);
-  if (!d.idString) throw new Error('lien introuvable dans Short.io (supprimé ?)');
+  if (!d.idString) throw Object.assign(new Error('lien introuvable dans Short.io'), { status: 404 });
   idsShortio.set(lien, d.idString);
   return d.idString;
+}
+
+// true si le lien existe dans Short.io, false s'il a été supprimé, null si on ne sait pas (Short.io injoignable)
+async function lienExiste(lien) {
+  idsShortio.delete(lien); // on redemande toujours à Short.io
+  try { await idDuLien(lien); return true; } catch (e) { return e.status === 404 ? false : null; }
 }
 
 // periode : 'today' (aujourd'hui, dans le fuseau du bot) ou 'total' (depuis la création du lien)
@@ -366,7 +378,11 @@ async function bilanClics() {
       resultats.push({ nom: info.nom, marche, jour, depuis });
     } catch (e) {
       console.error(`Statistiques Short.io (${info.lien}) :`, e.message);
-      resultats.push({ nom: info.nom, marche, erreur: e.message });
+      if (e.status === 404) idsShortio.delete(info.lien);
+      const erreur = e.status === 404
+        ? 'son lien a été supprimé dans Short.io, un nouveau sera créé à son prochain « Je veux poster »'
+        : `statistiques indisponibles (${e.message})`;
+      resultats.push({ nom: info.nom, marche, erreur });
     }
   }
 
@@ -379,7 +395,7 @@ async function bilanClics() {
       ` — _depuis la création : ${d.humains} humains · ${d.bots} bots · ${d.total} au total_${alerte}`;
   });
   for (const r of resultats.filter((x) => x.erreur)) {
-    lignes.push(`❓ **${r.nom} (${r.marche})** : statistiques indisponibles (${r.erreur})`);
+    lignes.push(`❓ **${r.nom} (${r.marche})** : ${r.erreur}`);
   }
   const notes = ['', '_Clics de bots = clics totaux − clics humains, d’après Short.io. Le total « depuis la création » peut avoir quelques heures de retard._'];
   if (lignes.some((l) => l.endsWith('⚠️'))) {
