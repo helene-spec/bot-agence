@@ -168,6 +168,8 @@ NOM_MODELE=Maeva Johnson
 ```
 Les nouveaux liens ressembleront alors à `ton-domaine.s.gy/maeva-johnson-k3x9` (le petit code à la fin est différent pour chaque VA). Le nom du VA n’apparaît pas dans le lien, seulement dans le titre visible dans Short.io : « Maeva Johnson — Hélène — FR ». Les liens déjà créés ne changent pas (ils sont peut-être déjà en bio).
 
+**Domaine au nom de la modèle** : tu peux aussi ajouter un domaine gratuit comme `maevajohnson.s.gy` dans Short.io (*Domaines* → *Ajouter un domaine*), puis mettre `SHORTIO_DOMAIN=maevajohnson.s.gy` dans `.env`. Le bot voit que le domaine porte déjà le nom de la modèle et garde la fin du lien courte : `maevajohnson.s.gy/k3x9`.
+
 
 ### 🔗 Salon « lien tracking »
 Crée un salon (par ex. `#lien-tracking`) visible par les VA, va dedans et tape **`/installer-tracking`** avec le marché (ex. **FR**). Un bouton **« Reçois mon lien tracking »** apparaît. Chaque VA qui clique reçoit **son lien personnel** pour ce marché (visible par lui seul) : c’est le même que celui livré avec ses vidéos, et il ne change jamais. Pour un autre marché, refais la commande avec **US**, etc.

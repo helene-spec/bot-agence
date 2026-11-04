@@ -296,10 +296,11 @@ async function obtenirLienDuVA(member, marche, cle) {
     idsShortio.delete(ancien);
     await log(`🔁 Le lien Short.io de ${member} (${marche}) n’existe plus dans Short.io (${ancien}) : un nouveau lien va être créé. Ses anciens clics sont perdus.`);
   }
-  // Avec NOM_MODELE : lien « domaine/maeva-johnson-k3x9 » et titre « Maeva Johnson — VA — FR » dans Short.io.
+  // Avec NOM_MODELE : titre « Maeva Johnson — VA — FR » dans Short.io, et lien « domaine/maeva-johnson-k3x9 »,
+  // sauf si le domaine porte déjà son nom (maevajohnson.s.gy) : le lien reste alors court (maevajohnson.s.gy/k3x9).
   // Le nom du VA n'apparaît jamais dans le lien lui-même (les fans le voient).
   const titre = cfg.nomModele ? `${cfg.nomModele} — ${member.displayName} — ${marche}` : `${member.displayName} — ${marche}`;
-  const lien = await creerLienShortio(titre, cfg.nomModele ? slugifier(cfg.nomModele) : '');
+  const lien = await creerLienShortio(titre, prefixeDesLiens());
   if (!lien) return { lien: null, nouveau: false };
   liensVA[cle] = { lien, nom: member.displayName, date: new Date().toISOString() };
   await sauverLiensVA();
@@ -310,6 +311,14 @@ async function obtenirLienDuVA(member, marche, cle) {
 function slugifier(texte) {
   return texte.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+}
+
+// Début de la fin du lien : le nom de la modèle, sauf s'il est déjà dans le domaine
+function prefixeDesLiens() {
+  if (!cfg.nomModele) return '';
+  const slug = slugifier(cfg.nomModele);
+  const domaine = (cfg.shortioDomain || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return domaine.includes(slug.replace(/-/g, '')) ? '' : slug;
 }
 
 // Petit code unique au hasard (sans 0/o, 1/l/i, faciles à confondre)
