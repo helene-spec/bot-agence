@@ -81,9 +81,10 @@ const client = new Client({
 // ---------- Statistiques du jour (remises à zéro après le bilan) ----------
 const statsDuJour = new Map(); // id du VA -> nombre de vidéos prises
 const anticlic = new Map();    // id -> moment du dernier clic (anti double-clic)
+const alertesStock = new Set(); // VA déjà signalés « stock bas » aujourd'hui
 const anticlicStats = new Map(); // id -> moment de la dernière demande de statistiques
 
-// ---------- Verrou : évite que 2 VA reçoivent la même vidéo ----------
+// ---------- Verrou : une distribution à la fois (l'historique des envois reste juste) ----------
 let file = Promise.resolve();
 function avecVerrou(fn) {
   const p = file.then(fn, fn);
@@ -124,7 +125,9 @@ function sourceVideo(msg) {
   return { url: m[1], lienVA: m[1], estLien: true, legende };
 }
 
-// Vidéos postées dans #videos-stock et pas encore distribuées (sans ✅ du bot), de la plus ancienne à la plus récente
+// Toutes les vidéos postées dans #videos-stock, de la plus ancienne à la plus récente.
+// Elles restent dans le stock après l'envoi (chaque copie est nettoyée, donc différente) ;
+// le ✅ du bot indique seulement qu'elle a déjà été donnée au moins une fois.
 async function videosDiscord() {
   const ch = await client.channels.fetch(cfg.stockChannelId);
   const messages = [];
@@ -133,9 +136,7 @@ async function videosDiscord() {
     const lot = await ch.messages.fetch({ limit: 100, before });
     if (lot.size === 0) break;
     for (const m of lot.values()) {
-      if (!sourceVideo(m)) continue;
-      const dejaPrise = m.reactions.cache.get('✅')?.me;
-      if (!dejaPrise) messages.push(m);
+      if (sourceVideo(m)) messages.push(m);
     }
     before = lot.last().id;
   }
@@ -147,15 +148,53 @@ async function videosDiscord() {
       ...source,
       cle: m.id,
       origine: m.url,
-      prendre: () => m.react('✅'), // marque la vidéo comme distribuée
-      remettre: async () => { await m.reactions.resolve('✅')?.users.remove(); },
+      dejaDonnee: !!m.reactions.cache.get('✅')?.me, // donnée avant l'historique des envois
+      prendre: () => m.react('✅'), // repère « déjà donnée au moins une fois »
+      remettre: async () => {},     // lien cassé : elle reste dans le stock, un admin la corrige
     }];
   }));
   return listes.flat();
 }
 
+// ---------- Historique des envois : qui a reçu quelle vidéo ----------
+// Sert à faire tourner le stock : chaque VA reçoit d'abord les vidéos qu'il n'a jamais eues,
+// en commençant par les moins données. cle de la vidéo -> { nb, vas: { idDiscord: date } }
+const FICHIER_ENVOIS = path.join(__dirname, 'donnees', 'videos-envoyees.json');
+const envoisVideos = chargerJson(FICHIER_ENVOIS, {});
+
+function dejaRecue(video, idVA) {
+  return envoisVideos[video.cle]?.vas?.[idVA] || null;
+}
+
+// Choisit la vidéo à donner à ce VA :
+// 1) une qu'il n'a jamais reçue, la moins donnée aux autres (puis la plus ancienne du stock) ;
+// 2) s'il les a toutes eues, celle qu'il a reçue il y a le plus longtemps.
+function choisirVideo(videos, idVA) {
+  const nb = (v) => envoisVideos[v.cle]?.nb ?? (v.dejaDonnee ? 1 : 0);
+  const jamais = videos.filter((v) => !dejaRecue(v, idVA));
+  if (jamais.length) return jamais.reduce((a, b) => (nb(b) < nb(a) ? b : a));
+  return videos.reduce((a, b) => (dejaRecue(b, idVA) < dejaRecue(a, idVA) ? b : a));
+}
+
+async function noterEnvoi(video, idVA) {
+  const e = envoisVideos[video.cle] ||= { nb: video.dejaDonnee ? 1 : 0, vas: {} };
+  e.nb += 1;
+  e.vas[idVA] = new Date().toISOString();
+  await sauverJson(FICHIER_ENVOIS, envoisVideos);
+}
+
+// La vidéo n'a finalement pas pu être envoyée (lien cassé) : on efface cet envoi
+async function annulerEnvoi(video, idVA) {
+  const e = envoisVideos[video.cle];
+  if (!e?.vas?.[idVA]) return;
+  e.nb -= 1;
+  delete e.vas[idVA];
+  await sauverJson(FICHIER_ENVOIS, envoisVideos);
+}
+
 // ---------- Dossier Google Drive (facultatif, via l'API officielle) ----------
-// Les vidéos du dossier déjà données sont notées dans ce fichier, pour ne jamais les redonner
+// Les vidéos du dossier mises de côté (illisibles) sont notées dans ce fichier pour ne plus être proposées.
+// (Les anciennes lignes « va » datent de quand une vidéo n'était donnée qu'une fois.)
 const FICHIER_DRIVE = path.join(__dirname, 'donnees', 'drive-distribuees.json');
 const driveDistribuees = chargerDriveDistribuees(); // id du fichier Drive -> { nom, va, date }
 
@@ -209,7 +248,7 @@ async function videosDuDossier(dossierId, { legende = '', lienMessage = null } =
     }
     return [];
   }
-  return fichiers.filter((f) => !driveDistribuees[f.id]).map((f) => {
+  return fichiers.filter((f) => !driveDistribuees[f.id]?.erreur).map((f) => {
     const page = `https://drive.google.com/file/d/${f.id}/view`;
     return {
       cle: `drive:${f.id}`,
@@ -221,10 +260,8 @@ async function videosDuDossier(dossierId, { legende = '', lienMessage = null } =
       legende: (f.description || '').trim() || legende,
       origine: `📁 « ${f.name} » (<${page}>)${lienMessage ? `, dossier posté ici : ${lienMessage}` : ''}`,
       apresErreur: 'Elle est mise de côté et ne sera plus proposée.',
-      prendre: (nomVA) => {
-        driveDistribuees[f.id] = { nom: f.name, va: nomVA, date: new Date().toISOString() };
-        return sauverDriveDistribuees();
-      },
+      dejaDonnee: !!driveDistribuees[f.id], // donnée avant l'historique des envois
+      prendre: async () => {},              // elle reste disponible pour les autres VA
       // Vidéo illisible : on la met de côté pour qu'elle ne bloque pas les suivantes
       remettre: () => {
         driveDistribuees[f.id] = { nom: f.name, erreur: true, date: new Date().toISOString() };
@@ -959,9 +996,9 @@ async function envoyerBilan(remiseAZero) {
     `📊 **Bilan du ${dateDuJour()}**\n` +
     (lignes.length ? lignes.join('\n') : '_Aucune vidéo prise aujourd’hui._') +
     (sansVideo.length ? `\n\n😴 **Rien pris aujourd’hui :** ${sansVideo.join(', ')}` : '') +
-    `\n\n📦 Vidéos restantes en stock : **${stock}**` +
+    `\n\n📦 Vidéos dans le stock : **${stock}** (elles restent disponibles après l’envoi)` +
     (cfg.heuresPosts.length ? `\n\n${await bilanPosts(dateEnDecalage(0), true)}` : '');
-  if (remiseAZero) statsDuJour.clear();
+  if (remiseAZero) { statsDuJour.clear(); alertesStock.clear(); }
   return texte;
 }
 
@@ -1232,7 +1269,7 @@ client.on('interactionCreate', async (interaction) => {
       if (nom === 'stock') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const n = (await videosDisponibles()).length;
-        return interaction.editReply(`📦 Il reste **${n}** vidéo(s) à distribuer.`);
+        return interaction.editReply(`📦 **${n}** vidéo(s) dans le stock. Elles restent disponibles après l’envoi : chaque VA reçoit d’abord celles qu’il n’a jamais eues.`);
       }
 
       if (nom === 'bilan') {
@@ -1354,9 +1391,13 @@ client.on('interactionCreate', async (interaction) => {
       const resultat = await avecVerrou(async () => {
         const dispo = await videosDisponibles();
         if (!dispo.length) return null;
-        const video = dispo[0];
+        const video = choisirVideo(dispo, interaction.user.id);
+        const dejaEue = !!dejaRecue(video, interaction.user.id);
         await video.prendre(interaction.member.displayName);
-        return { video, restant: dispo.length - 1 };
+        await noterEnvoi(video, interaction.user.id);
+        // Vidéos que ce VA n'a encore jamais reçues
+        const restant = dispo.filter((v) => !dejaRecue(v, interaction.user.id)).length;
+        return { video, restant, dejaEue };
       });
 
       if (!resultat) {
@@ -1364,7 +1405,7 @@ client.on('interactionCreate', async (interaction) => {
         return interaction.editReply('😕 Plus de vidéo disponible pour le moment. Les admins sont prévenus.');
       }
 
-      const { video, restant } = resultat;
+      const { video, restant, dejaEue } = resultat;
       const nomVA = interaction.member.displayName;
       await interaction.editReply('🧼 Nettoyage de ta vidéo en cours… (quelques secondes)');
 
@@ -1379,7 +1420,10 @@ client.on('interactionCreate', async (interaction) => {
           console.error('Téléchargement :', e.message);
           if (video.estLien) {
             // Lien cassé : la vidéo retourne dans le stock pour qu'un admin la corrige
-            try { await video.remettre(); } catch (err) { console.error('Remise en stock :', err.message); }
+            try {
+              await video.remettre();
+              if (!dejaEue) await annulerEnvoi(video, interaction.user.id);
+            } catch (err) { console.error('Remise en stock :', err.message); }
             anticlic.delete(interaction.user.id);
             await log(`⚠️ lien invalide : ${video.origine} (${e.message}) — demandé par ${interaction.user}. ${video.apresErreur || 'La vidéo est remise dans le stock : corrige ou supprime ce message.'}`);
             return await interaction.editReply('😕 Impossible de récupérer cette vidéo (lien invalide). Les admins sont prévenus.');
@@ -1406,9 +1450,11 @@ client.on('interactionCreate', async (interaction) => {
         }
 
         statsDuJour.set(interaction.user.id, (statsDuJour.get(interaction.user.id) || 0) + 1);
-        await log(`📹 ${interaction.user} a pris une vidéo (marché ${marche}) ${propre ? '🧼' : '⚠️ non nettoyée'}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''} — reste **${restant}**`);
-        if (restant <= cfg.alerteStock) {
-          await log(`⚠️ <@&${cfg.adminRoleId}> Stock bas : plus que **${restant}** vidéo(s).`);
+        await log(`📹 ${interaction.user} a pris une vidéo (marché ${marche}) ${propre ? '🧼' : '⚠️ non nettoyée'}${dejaEue ? ' (♻️ il l’avait déjà reçue)' : ''}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''} — encore **${restant}** vidéo(s) jamais reçue(s) par ce VA`);
+        // Au plus une alerte par VA et par jour
+        if (restant <= cfg.alerteStock && !alertesStock.has(interaction.user.id)) {
+          alertesStock.add(interaction.user.id);
+          await log(`⚠️ <@&${cfg.adminRoleId}> Stock bas : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ajoute des vidéos dans #videos-stock, sinon il recevra des vidéos qu’il a déjà eues.`);
         }
         return await interaction.editReply(reponse);
       } finally {

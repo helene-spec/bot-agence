@@ -7,12 +7,12 @@ Ce guide te prend par la main, étape par étape. Compte **environ 1 heure** la 
 | Fonction | Comment ça marche |
 |---|---|
 | 👋 **Accueil** | Un nouvel arrivant clique sur « Je commence » → un salon privé est créé pour lui, visible uniquement par lui et les admins. |
-| 🎬 **Distribution des vidéos** | Tu déposes tes vidéos (fichier ou lien) dans un salon caché `videos-stock`. Un VA clique sur « Je veux poster » → il reçoit la vidéo suivante (jamais la même que quelqu'un d'autre). Le bot coche ✅ la vidéo distribuée. |
+| 🎬 **Distribution des vidéos** | Tu déposes tes vidéos (fichier ou lien) dans un salon caché `videos-stock`. Un VA clique sur « Je veux poster » → il reçoit une vidéo nettoyée. **Les vidéos restent dans le stock** : chaque VA reçoit d'abord celles qu'il n'a jamais eues (les moins données en premier). Le ✅ du bot indique qu'une vidéo a déjà été donnée au moins une fois. |
 | 🧼 **Nettoyage des vidéos** | Avant l'envoi, le bot efface les métadonnées (date, appareil, GPS…), rend chaque copie unique (variations invisibles) et l'envoie en pièce jointe (moins de 10 Mo). |
 | 🔗 **Liens Short.io** (facultatif) | Chaque VA reçoit son lien de suivi personnel (un par marché), toujours le même, à mettre en bio. |
 | ⏰ **Rappel quotidien** | Chaque jour à l'heure choisie, le bot mentionne @VA pour rappeler de publier. |
 | 📊 **Bilan quotidien** | Chaque soir, dans `bot-admin` : combien de vidéos chaque VA a prises, et **qui n'a rien pris**. |
-| ⚠️ **Alerte stock** | Le bot te prévient quand il reste peu de vidéos. |
+| ⚠️ **Alerte stock** | Le bot te prévient quand un VA n'a presque plus de vidéos qu'il n'a jamais reçues. |
 
 ---
 
@@ -139,11 +139,11 @@ Les messages avec boutons apparaissent. Tu peux faire pareil dans un salon `post
 **Ajouter des vidéos** : dans `#videos-stock`, envoie **une vidéo par message** : soit le fichier, soit un **lien** (Google Drive, Dropbox ou lien direct). Tu peux écrire une légende dans le même message, sur une autre ligne : le VA la recevra comme « légende proposée » (sans le lien).
 - **Dossier Google Drive** : tu peux aussi coller le lien d’un **dossier** entier. Le bot donnera ses vidéos une par une (les images et sous-dossiers sont ignorés), et ajoutera tout seul celles que tu déposes plus tard dans le dossier. La légende écrite dans le message vaut pour toutes les vidéos du dossier.
 - Google Drive : le fichier ou le dossier doit être partagé à « Tous les utilisateurs disposant du lien ».
-- Les vidéos de dossiers déjà données sont notées dans `donnees/drive-distribuees.json` : ne supprime pas ce fichier, sinon elles seraient redonnées.
+- Les vidéos ne sont **pas retirées** après l'envoi : chaque copie est nettoyée (donc différente), et plusieurs VA peuvent recevoir la même vidéo. Le bot note qui a reçu quoi dans `donnees/videos-envoyees.json` pour qu'un VA reçoive toujours d'abord des vidéos qu'il n'a jamais eues. S'il les a toutes eues, il reçoit celle qu'il a eue il y a le plus longtemps (indiqué ♻️ dans `#bot-admin`).
 - Si un lien ne marche pas (fichier non partagé, pas une vidéo, plus de 500 Mo), le bot écrit « ⚠️ lien invalide » dans `#bot-admin` et remet le message dans le stock : corrige ou supprime ce message, sinon le VA suivant tombera sur la même erreur. Pour une vidéo d’un dossier Drive, elle est simplement mise de côté et le bot passe à la suivante.
 
 **Commandes admin** (tape-les dans n'importe quel salon) :
-- **`/stock`** → combien de vidéos restent
+- **`/stock`** → combien de vidéos il y a dans le stock
 - **`/bilan`** → le bilan des VA en direct
 
 **Donner l'accès à un nouveau VA** : clic droit sur son pseudo → *Rôles* → coche **VA**.
@@ -214,7 +214,7 @@ Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short
 
 ## 📁 Facultatif : un dossier Google Drive permanent (sans passer par Discord)
 
-Le plus simple est de coller le lien du dossier dans `#videos-stock` (voir plus haut). Tu peux aussi le régler une fois pour toutes dans `.env` : ses vidéos sont alors distribuées après celles de `#videos-stock`. Chaque vidéo n'est donnée qu'une fois : la liste des vidéos déjà données est gardée dans `donnees/drive-distribuees.json` (ne supprime pas ce fichier, sinon tout serait redonné).
+Le plus simple est de coller le lien du dossier dans `#videos-stock` (voir plus haut). Tu peux aussi le régler une fois pour toutes dans `.env` : ses vidéos sont alors distribuées après celles de `#videos-stock`. Comme les autres, ses vidéos restent disponibles après l'envoi. Les vidéos illisibles sont mises de côté dans `donnees/drive-distribuees.json`.
 
 1. Partage le dossier à **« Tous les utilisateurs disposant du lien »**.
 2. *(Facultatif, plus fiable si le dossier contient beaucoup de vidéos)* Crée une clé API gratuite : **https://console.cloud.google.com** → crée un projet → *API et services* → *Bibliothèque* → **Google Drive API** → *Activer* → *Identifiants* → *Créer des identifiants* → **Clé API** (restreins-la à « Google Drive API »).
@@ -235,7 +235,7 @@ Au démarrage, le bot affiche `📁 Google Drive : N vidéo(s) du dossier à dis
 | « Used disallowed intents » dans les logs | Tu as oublié d'activer les 2 interrupteurs de l'étape 2.3. |
 | Les commandes `/` n'apparaissent pas | Attends 1 min, puis redémarre Discord (Ctrl+R). Vérifie que `GUILD_ID` est bien l'identifiant du serveur. |
 | « Plus de vidéo disponible » | Ajoute des vidéos dans `#videos-stock`. |
-| Une vidéo a été cochée ✅ par erreur | Retire la réaction ✅ du bot (clic sur la réaction) : elle redevient disponible. |
+| Je ne veux plus qu'une vidéo soit donnée | Supprime son message dans `#videos-stock`. |
 | Le bilan semble remis à zéro | Le compteur du jour repart à zéro si le bot redémarre (PC redémarré, fenêtre fermée). |
 | Pas de rappel ni de bilan certains jours | Ton PC était éteint ou en veille à l’heure prévue : le bot ne rattrape pas les messages manqués. |
 | Le bot répond en double (2 rappels…) | Le bot tourne deux fois : ferme une des fenêtres noires (et supprime le projet Railway si tu en avais créé un). |
