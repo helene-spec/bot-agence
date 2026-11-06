@@ -212,6 +212,22 @@ Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short
 
 ---
 
+## 🤝 Parrainage
+Un VA ramène un nouveau VA : il devient son **parrain** et touche **10 %** du montant des clics éligibles de son filleul (payé en plus par l’agence, le filleul ne perd rien). Le bonus démarre quand le filleul a fait **250 clics éligibles** depuis son arrivée (protection contre les faux comptes).
+
+**Mise en place (une seule fois)**
+1. Donne au bot la permission **« Gérer le serveur »** : *Paramètres du serveur → Rôles →* rôle du bot → active **Gérer le serveur** → *Enregistrer*. Sans elle, le bot ne peut pas savoir par quel lien une personne arrive.
+2. Crée un salon `#parrainage` visible par les VA, va dedans et tape **`/installer-parrainage`** : le message avec le bouton **« 🤝 Mon lien de parrainage »** apparaît.
+
+**Comment ça marche**
+- Le VA clique sur le bouton et reçoit **son lien d’invitation personnel** au serveur (toujours le même).
+- La personne invitée rejoint le serveur **avec ce lien** : le bot note le parrain et te prévient dans `#bot-admin` (avec ⚠️ si le compte Discord est tout récent : peut-être un 2e compte du parrain).
+- Le parrain voit son bonus dans **« Consulter mes clics »**. Les autres VA ne le voient pas (il n’est pas dans `#daily-stat`).
+- **`/parrainages`** (admins) : tous les parrains, leurs filleuls et les bonus du cycle actuel ou du dernier cycle payé.
+- **`/parrain filleul:@Léa parrain:@Hélène`** (admins) : corriger un parrain (par exemple si la personne est arrivée par un autre lien). Sans `parrain`, le parrain est retiré.
+- Un filleul n’a qu’un seul parrain : s’il quitte le serveur et revient par un autre lien, rien ne change.
+- Pour changer le pourcentage ou le seuil : `PARRAINAGE_POURCENT` et `PARRAINAGE_SEUIL` dans `.env` (puis redémarre le bot). La liste est gardée dans `donnees/parrainage.json` (ne le supprime pas).
+
 ## 📁 Facultatif : un dossier Google Drive permanent (sans passer par Discord)
 
 Le plus simple est de coller le lien du dossier dans `#videos-stock` (voir plus haut). Tu peux aussi le régler une fois pour toutes dans `.env` : ses vidéos sont alors distribuées après celles de `#videos-stock`. Comme les autres, ses vidéos restent disponibles après l'envoi. Les vidéos illisibles sont mises de côté dans `donnees/drive-distribuees.json`.
