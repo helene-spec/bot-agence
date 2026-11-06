@@ -46,7 +46,7 @@ const cfg = {
   reseauPosts: (process.env.RESEAU_POSTS || 'Instagram').trim(),
   telegramToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
   telegramCanalId: (process.env.TELEGRAM_CANAL_ID || '').trim() || null,
-  parrainagePourcent: prixLu(process.env.PARRAINAGE_POURCENT, 10),
+  parrainagePrime: prixLu(process.env.PARRAINAGE_PRIME, 10),
   parrainageSeuil: parseInt(process.env.PARRAINAGE_SEUIL || '250', 10),
   googleApiKey: process.env.GOOGLE_API_KEY,
   driveDossierId: idDossierDrive(process.env.GDRIVE_DOSSIER),
@@ -828,8 +828,8 @@ async function mesClics(member, choix, frais = false) {
         : 'statistiques indisponibles pour le moment, réessaie dans quelques minutes.'}`);
     }
   }
-  const parrain = await bonusParrainage(member.id, p.corps);
-  if (parrain.nb) blocs.push(`🤝 **Parrainage** (${cfg.parrainagePourcent} % des clics de tes filleuls) — bonus **${dollars(parrain.total)}**\n${parrain.lignes.join('\n')}`);
+  const parrain = await bonusParrainage(member.id, p);
+  if (parrain.nb) blocs.push(`🤝 **Parrainage** (${dollars(cfg.parrainagePrime)} par filleul qui atteint ${cfg.parrainageSeuil} clics) — sur cette période : **${dollars(parrain.total)}**\n${parrain.lignes.join('\n')}`);
   const totalGeneral = totalEligibles * cfg.prixParClic + parrain.total;
   const embed = new EmbedBuilder().setColor(0x5865f2).setTitle(`📊 Mes clics — ${p.titre}`)
     .setDescription(blocs.join('\n\n') + (cles.length > 1 || parrain.total > 0 ? `\n\n💵 **Total : ${totalEligibles} clics éligibles · ${montant(totalEligibles)}${parrain.total > 0 ? ` + ${dollars(parrain.total)} de parrainage = ${dollars(totalGeneral)}` : ''}**` : ''))
@@ -856,12 +856,12 @@ function bilanAbonnes(jour) {
 
 // ---------- Parrainage : un VA invite un nouveau VA et touche un bonus sur ses clics ----------
 // Chaque VA a SON lien d'invitation Discord (bouton « Mon lien de parrainage »). Quand quelqu'un rejoint
-// le serveur, le bot regarde quel lien a servi et note le parrain. Le bonus = PARRAINAGE_POURCENT % du
-// montant des clics éligibles du filleul, une fois que le filleul a atteint PARRAINAGE_SEUIL clics éligibles.
-// Le bonus est payé par l'agence : le filleul ne perd rien. Visible par le parrain et les admins seulement.
+// le serveur, le bot regarde quel lien a servi et note le parrain. Le parrain gagne une prime unique de
+// PARRAINAGE_PRIME $ quand son filleul atteint PARRAINAGE_SEUIL clics éligibles (date notée dans « prime »).
+// La prime est payée par l'agence : le filleul ne perd rien. Visible par le parrain et les admins seulement.
 const FICHIER_PARRAINAGE = path.join(__dirname, 'donnees', 'parrainage.json');
 const parrainage = chargerJson(FICHIER_PARRAINAGE, { invitations: {}, filleuls: {} });
-// invitations : code -> idParrain ; filleuls : idFilleul -> { parrain, nom, nomParrain, date, manuel? }
+// invitations : code -> idParrain ; filleuls : idFilleul -> { parrain, nom, nomParrain, date, manuel?, prime? }
 const usagesInvitations = new Map(); // code -> nombre d'utilisations (pour savoir quel lien vient de servir)
 let invitationsLisibles = null;      // null = pas encore essayé
 
@@ -944,22 +944,46 @@ function dollars(x) {
   return `$${x.toFixed(2)}`;
 }
 
-// Bonus d'un parrain sur une période (corps Short.io, ex. periodeClics('cycle').corps)
-async function bonusParrainage(idParrain, periode) {
+// Le filleul a-t-il atteint le seuil ? Si oui (et pas encore noté), la prime est gagnée ce jour-là (aaaa-mm-jj).
+// Renvoie le nombre de clics éligibles du filleul depuis le début.
+async function verifierPrime(idFilleul, jour) {
+  const f = parrainage.filleuls[idFilleul];
+  if (!f || f.prime) return null;
+  const depuisLeDebut = await eligiblesDuMembre(idFilleul, 'total');
+  if (depuisLeDebut >= cfg.parrainageSeuil && !f.prime) {
+    f.prime = jour;
+    await sauverParrainage();
+    await log(`🎉 <@${idFilleul}> a atteint **${cfg.parrainageSeuil} clics éligibles** : son parrain <@${f.parrain}> gagne la prime de parrainage de **${dollars(cfg.parrainagePrime)}**.`);
+  }
+  return depuisLeDebut;
+}
+
+// Chaque nuit : vérifie tous les filleuls qui n'ont pas encore rapporté leur prime (jour = hier)
+async function verifierPrimes(jour) {
+  for (const id of Object.keys(parrainage.filleuls)) {
+    try { await verifierPrime(id, jour); } catch (e) { console.error('Parrainage :', e.message); }
+  }
+}
+
+function jourLisible(aaaammjj) {
+  return aaaammjj.split('-').reverse().join('/');
+}
+
+// Primes d'un parrain : p = periodeClics(...) ; seules les primes gagnées pendant la période comptent dans le total
+async function bonusParrainage(idParrain, p) {
   const filleuls = Object.entries(parrainage.filleuls).filter(([, f]) => f.parrain === idParrain);
   const lignes = [];
   let total = 0;
   for (const [idFilleul, f] of filleuls) {
     try {
-      const eligibles = await eligiblesDuMembre(idFilleul, periode);
-      // Le total de Short.io a parfois quelques heures de retard : il ne peut pas être plus petit que la période
-      const depuisLeDebut = Math.max(await eligiblesDuMembre(idFilleul, 'total'), eligibles);
-      const actif = depuisLeDebut >= cfg.parrainageSeuil;
-      const bonus = actif ? eligibles * cfg.prixParClic * cfg.parrainagePourcent / 100 : 0;
-      total += bonus;
-      lignes.push(actif
-        ? `• ${f.nom} : ${eligibles} clics éligibles → **${dollars(bonus)}**`
-        : `• ${f.nom} : ⏳ bonus pas encore actif (${depuisLeDebut}/${cfg.parrainageSeuil} clics éligibles depuis son arrivée)`);
+      const depuisLeDebut = await verifierPrime(idFilleul, ymd(Date.now()));
+      if (f.prime) {
+        const dansLaPeriode = f.prime >= p.debut && f.prime <= p.fin;
+        if (dansLaPeriode) total += cfg.parrainagePrime;
+        lignes.push(`• ${f.nom} : ✅ prime de **${dollars(cfg.parrainagePrime)}** gagnée le ${jourLisible(f.prime)}${dansLaPeriode ? '' : ' _(autre période)_'}`);
+      } else {
+        lignes.push(`• ${f.nom} : ⏳ ${depuisLeDebut}/${cfg.parrainageSeuil} clics éligibles (prime à ${cfg.parrainageSeuil})`);
+      }
     } catch (e) {
       lignes.push(`• ${f.nom} : ❓ statistiques indisponibles (${e.message})`);
     }
@@ -975,13 +999,13 @@ async function bilanParrainage(choix) {
   const blocs = [];
   let total = 0;
   for (const id of parrains) {
-    const b = await bonusParrainage(id, p.corps);
+    const b = await bonusParrainage(id, p);
     total += b.total;
     const nom = Object.values(parrainage.filleuls).find((f) => f.parrain === id)?.nomParrain || '?';
-    blocs.push(`👤 **${nom}** (<@${id}>) — ${b.nb} filleul(s) · bonus **${dollars(b.total)}**\n${b.lignes.join('\n')}`);
+    blocs.push(`👤 **${nom}** (<@${id}>) — ${b.nb} filleul(s) · à payer sur cette période : **${dollars(b.total)}**\n${b.lignes.join('\n')}`);
   }
   return [`🤝 **PARRAINAGE — ${p.titre}**`, ...blocs,
-    `💵 **Total des bonus : ${dollars(total)}**\n_${cfg.parrainagePourcent} % du montant des clics éligibles du filleul, une fois qu’il a atteint ${cfg.parrainageSeuil} clics éligibles depuis son arrivée._`].join('\n\n');
+    `💵 **Total des primes à payer : ${dollars(total)}**\n_Prime unique de ${dollars(cfg.parrainagePrime)} par filleul, quand il atteint ${cfg.parrainageSeuil} clics éligibles depuis son arrivée._`].join('\n\n');
 }
 
 // ---------- Nettoyage des vidéos (métadonnées + petites variations invisibles) ----------
@@ -1329,6 +1353,12 @@ client.once('clientReady', async () => {
     console.log('ℹ️ STATS_CHANNEL_ID vide : pas de bilan automatique des clics (la commande /stats marche quand même)');
   }
 
+  // Parrainage : chaque nuit, note les filleuls qui ont atteint le seuil la veille (prime gagnée hier)
+  const [hPr, mPr] = cfg.heureStats.split(':');
+  cron.schedule(`${parseInt(mPr, 10)} ${parseInt(hPr, 10)} * * *`, async () => {
+    try { await verifierPrimes(jourDecale(-1).ymd); } catch (e) { console.error('Parrainage :', e.message); }
+  }, { timezone: cfg.fuseau });
+
   console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
   demarrerTelegram().catch((e) => console.error('Telegram :', e.message)); // tourne en continu, en parallèle
   programmerRappelsDePosts();
@@ -1425,9 +1455,8 @@ client.on('interactionCreate', async (interaction) => {
         await interaction.channel.send({
           content:
             '🤝 **PARRAINAGE**\n\n' +
-            'Ramène un nouveau VA dans l’agence et gagne un bonus sur son travail !\n\n' +
-            `💰 Tu touches **${cfg.parrainagePourcent} %** du montant de ses clics éligibles, payé en plus par l’agence (ton filleul ne perd rien).\n` +
-            `✅ Le bonus démarre quand ton filleul a fait **${cfg.parrainageSeuil} clics éligibles**.\n\n` +
+            'Ramène un nouveau VA dans l’agence et gagne une prime !\n\n' +
+            `💰 Tu touches **${dollars(cfg.parrainagePrime)}** par filleul, une seule fois, quand il a fait **${cfg.parrainageSeuil} clics éligibles**. C’est payé en plus par l’agence (ton filleul ne perd rien).\n\n` +
             '👇 Clique sur le bouton pour recevoir **ton lien d’invitation personnel**, puis envoie-le à la personne. Elle doit rejoindre le serveur **avec ce lien**, sinon tu ne seras pas reconnu(e) comme parrain.\n' +
             'Ton bonus apparaît dans « Consulter mes clics ».',
           components: [new ActionRowBuilder().addComponents(bouton)],
@@ -1447,7 +1476,7 @@ client.on('interactionCreate', async (interaction) => {
         }
         if (parrain.id === filleul.id) return interaction.reply({ content: '⛔ Un VA ne peut pas être son propre parrain.', flags: MessageFlags.Ephemeral });
         if (parrainage.filleuls[parrain.id]?.parrain === filleul.id) return interaction.reply({ content: '⛔ Impossible : ces deux VA se parraineraient l’un l’autre.', flags: MessageFlags.Ephemeral });
-        parrainage.filleuls[filleul.id] = { parrain: parrain.id, nom: filleul.displayName, nomParrain: parrain.displayName, date: parrainage.filleuls[filleul.id]?.date || new Date().toISOString(), manuel: true };
+        parrainage.filleuls[filleul.id] = { parrain: parrain.id, nom: filleul.displayName, nomParrain: parrain.displayName, date: parrainage.filleuls[filleul.id]?.date || new Date().toISOString(), manuel: true, prime: parrainage.filleuls[filleul.id]?.prime };
         await sauverParrainage();
         await log(`🤝 ${interaction.user} a défini ${parrain} comme parrain de ${filleul}.`);
         return interaction.reply({ content: `✅ ${parrain} est maintenant le parrain de ${filleul}.`, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });

@@ -213,7 +213,7 @@ Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short
 ---
 
 ## 🤝 Parrainage
-Un VA ramène un nouveau VA : il devient son **parrain** et touche **10 %** du montant des clics éligibles de son filleul (payé en plus par l’agence, le filleul ne perd rien). Le bonus démarre quand le filleul a fait **250 clics éligibles** depuis son arrivée (protection contre les faux comptes).
+Un VA ramène un nouveau VA : il devient son **parrain** et touche une **prime unique de 10 $** quand son filleul a fait **250 clics éligibles** depuis son arrivée (payée en plus par l’agence, le filleul ne perd rien). Le seuil de 250 clics protège contre les faux comptes.
 
 **Mise en place (une seule fois)**
 1. Donne au bot la permission **« Gérer le serveur »** : *Paramètres du serveur → Rôles →* rôle du bot → active **Gérer le serveur** → *Enregistrer*. Sans elle, le bot ne peut pas savoir par quel lien une personne arrive.
@@ -222,11 +222,12 @@ Un VA ramène un nouveau VA : il devient son **parrain** et touche **10 %** du m
 **Comment ça marche**
 - Le VA clique sur le bouton et reçoit **son lien d’invitation personnel** au serveur (toujours le même).
 - La personne invitée rejoint le serveur **avec ce lien** : le bot note le parrain et te prévient dans `#bot-admin` (avec ⚠️ si le compte Discord est tout récent : peut-être un 2e compte du parrain).
-- Le parrain voit son bonus dans **« Consulter mes clics »**. Les autres VA ne le voient pas (il n’est pas dans `#daily-stat`).
-- **`/parrainages`** (admins) : tous les parrains, leurs filleuls et les bonus du cycle actuel ou du dernier cycle payé.
+- Quand un filleul atteint 250 clics éligibles, le bot l’annonce dans `#bot-admin` (🎉) et note la date : la prime compte dans le cycle de ce jour-là.
+- Le parrain voit ses primes (et où en sont ses filleuls, ex. « 120/250 clics ») dans **« Consulter mes clics »**. Les autres VA ne le voient pas (il n’est pas dans `#daily-stat`).
+- **`/parrainages`** (admins) : tous les parrains, leurs filleuls et les primes à payer pour le cycle actuel ou le dernier cycle payé.
 - **`/parrain filleul:@Léa parrain:@Hélène`** (admins) : corriger un parrain (par exemple si la personne est arrivée par un autre lien). Sans `parrain`, le parrain est retiré.
 - Un filleul n’a qu’un seul parrain : s’il quitte le serveur et revient par un autre lien, rien ne change.
-- Pour changer le pourcentage ou le seuil : `PARRAINAGE_POURCENT` et `PARRAINAGE_SEUIL` dans `.env` (puis redémarre le bot). La liste est gardée dans `donnees/parrainage.json` (ne le supprime pas).
+- Pour changer le montant de la prime ou le seuil : `PARRAINAGE_PRIME` et `PARRAINAGE_SEUIL` dans `.env` (puis redémarre le bot). La liste est gardée dans `donnees/parrainage.json` (ne le supprime pas).
 
 ## 📁 Facultatif : un dossier Google Drive permanent (sans passer par Discord)
 
