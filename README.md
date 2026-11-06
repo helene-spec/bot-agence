@@ -199,10 +199,10 @@ PRIX_PAR_CLIC=0.04                (250 clics = 10 $)
 ```
 
 ### 📊 Salon « consulter mes clics »
-Dans ton salon `#consulter-mes-clics` (visible par les VA), tape **`/installer-clics`**. Un message apparaît avec 5 boutons : **Aujourd’hui**, **Hier**, **Cycle actuel** (lundi → aujourd’hui), **Dernier cycle payé** (lundi → dimanche de la semaine précédente) et **Actualiser**. Chaque VA qui clique voit **ses propres** chiffres (clics humains, éligibles, montant, pays, abonnés), tous marchés confondus, dans une réponse visible par lui seul, avec un bouton 🔄 pour la mettre à jour.
+Dans ton salon `#consulter-mes-clics` (visible par les VA), tape **`/installer-clics`**. Un message apparaît avec 5 boutons : **Aujourd’hui**, **Hier**, **Cycle actuel** (lundi → aujourd’hui), **Dernier cycle payé** (lundi → dimanche de la semaine précédente) et **Actualiser**. Chaque VA qui clique voit **ses propres** chiffres (clics humains, éligibles, montant, pays — **pas les abonnés Telegram**, réservés aux admins), tous marchés confondus, dans une réponse visible par lui seul, avec un bouton 🔄 pour la mettre à jour.
 
 ### 📲 Abonnés amenés par chaque VA dans le canal Telegram (facultatif)
-Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short.io (qui ne change pas) mène dessus, et le bot compte les personnes qui rejoignent le canal par ce lien. Les abonnés sont seulement affichés dans le daily stat (« Nouveaux abonnés », « partis »), rien n’est payé dessus.
+Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short.io (qui ne change pas) mène dessus, et le bot compte les personnes qui rejoignent le canal par ce lien. Les abonnés sont **visibles par les admins seulement** : ils ne sont pas dans `#daily-stat` ni dans « Consulter mes clics ». Chaque nuit (à l’heure du daily stat), le bot envoie dans `#bot-admin` la liste des abonnés de la veille par VA, et **`/stats`** (réservé aux admins) les affiche aussi. Rien n’est payé dessus.
 1. Sur Telegram, ouvre **@BotFather** → `/newbot` → choisis un nom et un identifiant (finissant par `bot`). Il te donne un **token** : ne le donne à personne.
 2. Dans `.env`, ajoute : `TELEGRAM_BOT_TOKEN=le_token`, puis relance `demarrer.bat`.
 3. Dans ton canal Telegram : *Administrateurs* → *Ajouter un administrateur* → cherche ton bot → laisse au moins **« Inviter des utilisateurs via un lien »** (« Ajouter des abonnés ») → *Enregistrer*.

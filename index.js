@@ -691,7 +691,8 @@ function decouperMessage(texte, max = 1900) {
 }
 
 // periode : 'yesterday' (bilan automatique : journée complète d'hier) ou 'today' (journée en cours)
-async function bilanClics(periode = 'today') {
+// avecAbonnes : affiche les abonnés Telegram (seulement pour les admins : /stats, jamais dans #daily-stat)
+async function bilanClics(periode = 'today', { avecAbonnes = false } = {}) {
   const jour = periode === 'yesterday' ? dateEnDecalage(-1) : dateEnDecalage(0);
   const titre = `📊 **DAILY STAT — ${jour}**${periode === 'today' ? ' _(journée en cours)_' : ''}`;
   if (!cfg.shortioKey) return `${titre}\n⚠️ Short.io n’est pas configuré (SHORTIO_API_KEY vide dans .env).`;
@@ -717,7 +718,7 @@ async function bilanClics(periode = 'today') {
     }
   }
 
-  const avecTelegram = Boolean(cfg.telegramToken);
+  const avecTelegram = avecAbonnes && Boolean(cfg.telegramToken);
   const ok = resultats.filter((r) => !r.erreur).sort((a, b) => b.j.eligibles - a.j.eligibles || b.j.humains - a.j.humains);
   const blocs = ok.map(({ cle, info, marche, j, d }) => {
     const lignes = [
@@ -786,17 +787,6 @@ function periodeClics(choix) {
   return { titre: `Aujourd’hui (${auj.court})`, corps: { period: 'today' }, debut: auj.ymd, fin: auj.ymd };
 }
 
-function abonnesEntre(cle, debut, fin) {
-  let nouveaux = 0;
-  let partis = 0;
-  for (const a of Object.values(abonnes[cle] || {})) {
-    const arrivee = ymd(a.arrivee);
-    if (arrivee >= debut && arrivee <= fin) nouveaux++;
-    if (a.depart && ymd(a.depart) >= debut && ymd(a.depart) <= fin) partis++;
-  }
-  return { nouveaux, partis };
-}
-
 const CHOIX_CLICS = ['today', 'yesterday', 'cycle', 'dernier'];
 
 // Réponse (visible par le VA seul) avec ses chiffres pour la période choisie, tous marchés confondus
@@ -825,10 +815,7 @@ async function mesClics(member, choix, frais = false) {
         `💰 Montant : **${montant(c.eligibles)}**`,
       ];
       if (c.pays.length) lignes.push(`🌍 Pays éligibles : ${c.pays.join(', ')}`);
-      if (cfg.telegramToken) {
-        const s = abonnesEntre(cle, p.debut, p.fin);
-        lignes.push(`📲 Nouveaux abonnés : **${s.nouveaux}**${s.partis ? ` (partis : ${s.partis})` : ''}`);
-      }
+      // Les abonnés Telegram ne sont pas montrés aux VA (réservés aux admins)
       if (beaucoupDeBots(c)) lignes.push(`⚠️ Beaucoup de clics de bots : ${c.bots}`);
       blocs.push(lignes.join('\n'));
     } catch (e) {
@@ -848,6 +835,17 @@ async function posterBilanClics(periode = 'yesterday') {
   if (!cfg.statsChannelId) return;
   const ch = await client.channels.fetch(cfg.statsChannelId);
   for (const morceau of decouperMessage(await bilanClics(periode))) await ch.send({ content: morceau, allowedMentions: { parse: [] } });
+  if (cfg.telegramToken) await log(bilanAbonnes(periode === 'yesterday' ? dateEnDecalage(-1) : dateEnDecalage(0)));
+}
+
+// Abonnés Telegram amenés par chaque VA, pour #bot-admin seulement (les VA ne les voient pas)
+function bilanAbonnes(jour) {
+  const lignes = Object.entries(liensVA).map(([cle, info]) => {
+    const s = abonnesDuVA(cle, jour);
+    return { nom: `${info.nom} (${cle.split(':')[1] || '?'})`, s, total: abonnesDuVA(cle, null).nouveaux };
+  }).sort((a, b) => b.s.nouveaux - a.s.nouveaux || b.total - a.total)
+    .map(({ nom, s, total }) => `• ${nom} : **${s.nouveaux}** nouveau(x)${s.partis ? ` (partis : ${s.partis})` : ''} · ${total} depuis le début`);
+  return `📲 **Abonnés Telegram du ${jour}** _(visible par les admins seulement)_\n` + (lignes.join('\n') || '_Aucun VA n’a encore de lien._');
 }
 
 // ---------- Nettoyage des vidéos (métadonnées + petites variations invisibles) ----------
@@ -1282,7 +1280,7 @@ client.on('interactionCreate', async (interaction) => {
           return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
         }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const [premier, ...suite] = decouperMessage(await bilanClics(interaction.options.getString('jour') || 'today'));
+        const [premier, ...suite] = decouperMessage(await bilanClics(interaction.options.getString('jour') || 'today', { avecAbonnes: true }));
         await interaction.editReply({ content: premier, allowedMentions: { parse: [] } });
         for (const morceau of suite) await interaction.followUp({ content: morceau, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
         return;
