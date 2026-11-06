@@ -9,7 +9,7 @@ Ce guide te prend par la main, étape par étape. Compte **environ 1 heure** la 
 | 👋 **Accueil** | Un nouvel arrivant clique sur « Je commence » → un salon privé est créé pour lui, visible uniquement par lui et les admins. |
 | 🎬 **Distribution des vidéos** | Tu déposes tes vidéos (fichier ou lien) dans un salon caché `videos-stock`. Un VA clique sur « Je veux poster » → il reçoit une vidéo nettoyée. **Les vidéos restent dans le stock** : chaque VA reçoit d'abord celles qu'il n'a jamais eues (les moins données en premier). Le ✅ du bot indique qu'une vidéo a déjà été donnée au moins une fois. |
 | 🧼 **Nettoyage des vidéos** | Avant l'envoi, le bot efface les métadonnées (date, appareil, GPS…), rend chaque copie unique (variations invisibles) et l'envoie en pièce jointe (moins de 10 Mo). |
-| 🔗 **Liens Short.io** (facultatif) | Chaque VA reçoit son lien de suivi personnel (un par marché), toujours le même, à mettre en bio. |
+| 🔗 **Liens Short.io** (facultatif) | Chaque VA reçoit **un seul** lien de suivi personnel (le même pour tous les marchés), toujours le même, à mettre en bio. |
 | ⏰ **Rappel quotidien** | Chaque jour à l'heure choisie, le bot mentionne @VA pour rappeler de publier. |
 | 📊 **Bilan quotidien** | Chaque soir, dans `bot-admin` : combien de vidéos chaque VA a prises, et **qui n'a rien pris**. |
 | ⚠️ **Alerte stock** | Le bot te prévient quand un VA n'a presque plus de vidéos qu'il n'a jamais reçues. |
@@ -160,19 +160,19 @@ SHORTIO_DOMAIN=ton-domaine.short.gy  (ton domaine Short.io)
 LIEN_DESTINATION=https://t.me/...    (où le lien doit mener)
 ```
 
-Chaque VA reçoit alors **son propre lien**, créé à sa première vidéo puis toujours le même (un par marché), nommé « Prénom — FR », pour voir ses clics dans Short.io. La liste est gardée dans `donnees/liens-va.json` (ne le supprime pas, sinon de nouveaux liens seraient créés).
+Chaque VA reçoit alors **son propre lien**, créé à sa première vidéo puis toujours le même (**un seul par VA**, quel que soit le marché), nommé « Prénom », pour voir ses clics dans Short.io. La liste est gardée dans `donnees/liens-va.json` (ne le supprime pas, sinon de nouveaux liens seraient créés). Si un VA avait plusieurs liens (anciennement un par marché), le bot garde le plus ancien, retire les autres (notés dans `donnees/liens-va-retires.json`) et te les signale dans `#bot-admin` pour que tu les supprimes de Short.io.
 
 Pour que les liens portent le nom de la modèle, ajoute aussi dans `.env` :
 ```
 NOM_MODELE=Maeva Johnson
 ```
-Les nouveaux liens ressembleront alors à `ton-domaine.s.gy/maeva-johnson-k3x9` (le petit code à la fin est différent pour chaque VA). Le nom du VA n’apparaît pas dans le lien, seulement dans le titre visible dans Short.io : « Maeva Johnson — Hélène — FR ». Les liens déjà créés ne changent pas (ils sont peut-être déjà en bio).
+Les nouveaux liens ressembleront alors à `ton-domaine.s.gy/maeva-johnson-k3x9` (le petit code à la fin est différent pour chaque VA). Le nom du VA n’apparaît pas dans le lien, seulement dans le titre visible dans Short.io : « Maeva Johnson — Hélène ». Les liens déjà créés ne changent pas (ils sont peut-être déjà en bio).
 
 **Domaine au nom de la modèle** : tu peux aussi ajouter un domaine gratuit comme `maevajohnson.s.gy` dans Short.io (*Domaines* → *Ajouter un domaine*), puis mettre `SHORTIO_DOMAIN=maevajohnson.s.gy` dans `.env`. Le bot voit que le domaine porte déjà le nom de la modèle et garde la fin du lien courte : `maevajohnson.s.gy/k3x9`.
 
 
 ### 🔗 Salon « lien tracking »
-Crée un salon (par ex. `#lien-tracking`) visible par les VA, va dedans et tape **`/installer-tracking`** avec le marché (ex. **FR**). Un bouton **« Reçois mon lien tracking »** apparaît. Chaque VA qui clique reçoit **son lien personnel** pour ce marché (visible par lui seul) : c’est le même que celui livré avec ses vidéos, et il ne change jamais. Pour un autre marché, refais la commande avec **US**, etc.
+Crée un salon (par ex. `#lien-tracking`) visible par les VA, va dedans et tape **`/installer-tracking`** (le marché demandé n’a plus d’importance, mets par ex. **FR**). Un bouton **« Reçois mon lien tracking »** apparaît. Chaque VA qui clique reçoit **son lien personnel** (visible par lui seul) : c’est le même que celui livré avec ses vidéos, le même pour tous les marchés, et il ne change jamais. Un seul bouton suffit.
 
 
 ### 🎬 Rappels de posts dans le salon de chaque VA
@@ -189,7 +189,7 @@ Ajoute dans `.env` l’identifiant du salon `#daily-stat` (clic droit sur le sal
 ```
 STATS_CHANNEL_ID=identifiant_du_salon_daily-stat
 ```
-Chaque nuit à **00:05**, le bot y poste le bilan de **la journée d’hier**, un bloc par VA et par marché : clics humains, clics éligibles (clics humains venant des pays payés), clics non éligibles, **montant** (clics éligibles × prix par clic), pays éligibles, et le total depuis la création. Les VA sont classés du plus gros montant au plus petit. Les clics de bots ne sont jamais comptés comme éligibles. La commande **`/stats`** (admins) affiche ce bilan à tout moment (aujourd’hui ou hier), visible par toi seule.
+Chaque nuit à **00:05**, le bot y poste le bilan de **la journée d’hier**, un bloc par VA : clics humains, clics éligibles (clics humains venant des pays payés), clics non éligibles, **montant** (clics éligibles × prix par clic), pays éligibles, et le total depuis la création. Les VA sont classés du plus gros montant au plus petit. Les clics de bots ne sont jamais comptés comme éligibles. La commande **`/stats`** (admins) affiche ce bilan à tout moment (aujourd’hui ou hier), visible par toi seule.
 
 Réglages facultatifs dans `.env` (valeurs par défaut ci-dessous) :
 ```
