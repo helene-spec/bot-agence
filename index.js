@@ -7,7 +7,7 @@
 require('dotenv').config();
 const {
   Client, GatewayIntentBits, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  ChannelType, PermissionFlagsBits, EmbedBuilder, MessageFlags, SlashCommandBuilder,
+  ChannelType, PermissionFlagsBits, EmbedBuilder, MessageFlags, SlashCommandBuilder, UserSelectMenuBuilder,
 } = require('discord.js');
 const cron = require('node-cron');
 const fs = require('node:fs');
@@ -47,7 +47,7 @@ const cfg = {
   telegramToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
   telegramCanalId: (process.env.TELEGRAM_CANAL_ID || '').trim() || null,
   parrainagePrime: prixLu(process.env.PARRAINAGE_PRIME, 10),
-  parrainageSeuil: parseInt(process.env.PARRAINAGE_SEUIL || '250', 10),
+  parrainageSeuil: parseInt(process.env.PARRAINAGE_SEUIL || '500', 10),
   googleApiKey: process.env.GOOGLE_API_KEY,
   driveDossierId: idDossierDrive(process.env.GDRIVE_DOSSIER),
 };
@@ -828,11 +828,9 @@ async function mesClics(member, choix, frais = false) {
         : 'statistiques indisponibles pour le moment, réessaie dans quelques minutes.'}`);
     }
   }
-  const parrain = await bonusParrainage(member.id, p);
-  if (parrain.nb) blocs.push(`🤝 **Parrainage** (${dollars(cfg.parrainagePrime)} par filleul qui atteint ${cfg.parrainageSeuil} clics) — sur cette période : **${dollars(parrain.total)}**\n${parrain.lignes.join('\n')}`);
-  const totalGeneral = totalEligibles * cfg.prixParClic + parrain.total;
+  // Le parrainage a son propre salon (boutons « Mes filleuls » et « Réclamer mon bonus »)
   const embed = new EmbedBuilder().setColor(0x5865f2).setTitle(`📊 Mes clics — ${p.titre}`)
-    .setDescription(blocs.join('\n\n') + (cles.length > 1 || parrain.total > 0 ? `\n\n💵 **Total : ${totalEligibles} clics éligibles · ${montant(totalEligibles)}${parrain.total > 0 ? ` + ${dollars(parrain.total)} de parrainage = ${dollars(totalGeneral)}` : ''}**` : ''))
+    .setDescription(blocs.join('\n\n') + (cles.length > 1 ? `\n\n💵 **Total : ${totalEligibles} clics éligibles · ${montant(totalEligibles)}**` : ''))
     .setFooter({ text: `${montant(1).replace('$', '')} $ par clic éligible · pays : ${cfg.paysEligibles.join(', ')} · clics humains seulement · mis à jour à ${new Date().toLocaleTimeString('fr-FR', { timeZone: cfg.fuseau, hour: '2-digit', minute: '2-digit' })}` });
   return { content: null, embeds: [embed], components: [actualiser] };
 }
@@ -946,10 +944,10 @@ function dollars(x) {
 
 // Le filleul a-t-il atteint le seuil ? Si oui (et pas encore noté), la prime est gagnée ce jour-là (aaaa-mm-jj).
 // Renvoie le nombre de clics éligibles du filleul depuis le début.
-async function verifierPrime(idFilleul, jour) {
+async function verifierPrime(idFilleul, jour, dejaConnu = null) {
   const f = parrainage.filleuls[idFilleul];
   if (!f || f.prime) return null;
-  const depuisLeDebut = await eligiblesDuMembre(idFilleul, 'total');
+  const depuisLeDebut = dejaConnu ?? await eligiblesDuMembre(idFilleul, 'total');
   if (depuisLeDebut >= cfg.parrainageSeuil && !f.prime) {
     f.prime = jour;
     await sauverParrainage();
@@ -980,7 +978,8 @@ async function bonusParrainage(idParrain, p) {
       if (f.prime) {
         const dansLaPeriode = f.prime >= p.debut && f.prime <= p.fin;
         if (dansLaPeriode) total += cfg.parrainagePrime;
-        lignes.push(`• ${f.nom} : ✅ prime de **${dollars(cfg.parrainagePrime)}** gagnée le ${jourLisible(f.prime)}${dansLaPeriode ? '' : ' _(autre période)_'}`);
+        lignes.push(`• ${f.nom} : ✅ prime de **${dollars(cfg.parrainagePrime)}** gagnée le ${jourLisible(f.prime)}${dansLaPeriode ? '' : ' _(autre période)_'}` +
+          (f.reclamee ? ` · 💰 réclamée le ${dateFr(f.reclamee)}` : ' · pas encore réclamée'));
       } else {
         lignes.push(`• ${f.nom} : ⏳ ${depuisLeDebut}/${cfg.parrainageSeuil} clics éligibles (prime à ${cfg.parrainageSeuil})`);
       }
@@ -1006,6 +1005,107 @@ async function bilanParrainage(choix) {
   }
   return [`🤝 **PARRAINAGE — ${p.titre}**`, ...blocs,
     `💵 **Total des primes à payer : ${dollars(total)}**\n_Prime unique de ${dollars(cfg.parrainagePrime)} par filleul, quand il atteint ${cfg.parrainageSeuil} clics éligibles depuis son arrivée._`].join('\n\n');
+}
+
+function primeLisible() {
+  const p = cfg.parrainagePrime;
+  return `${Number.isInteger(p) ? p : p.toFixed(2)} $`;
+}
+
+function avertissementCompteRecent(member) {
+  const ageJours = Math.floor((Date.now() - member.user.createdTimestamp) / 86_400_000);
+  return ageJours < 30 ? `\n⚠️ Compte Discord créé il y a seulement **${ageJours} jour(s)** : vérifie que ce n’est pas un 2e compte du parrain.` : '';
+}
+
+// « Choisir mon parrain » : un VA arrivé sans lien choisit lui-même son parrain (une seule fois, définitif)
+async function choisirParrain(member, cible) {
+  const deja = parrainage.filleuls[member.id];
+  if (deja) return `ℹ️ Tu as déjà un parrain : <@${deja.parrain}>. Ce choix ne peut pas être changé (en cas d’erreur, demande à un admin).`;
+  if (!cible) return '😕 Cette personne n’est pas sur le serveur.';
+  if (cible.id === member.id) return '⛔ Tu ne peux pas être ton propre parrain.';
+  if (cible.user.bot || !estVA(cible)) return '⛔ Ton parrain doit être un VA de l’agence.';
+  if (parrainage.filleuls[cible.id]?.parrain === member.id) return '⛔ Impossible : cette personne est déjà ton filleul.';
+  parrainage.filleuls[member.id] = {
+    parrain: cible.id, nom: member.displayName, nomParrain: cible.displayName, date: new Date().toISOString(), choisi: true,
+  };
+  await sauverParrainage();
+  await log(`🤝 ${member} a choisi ${cible} comme parrain (bouton « Choisir mon parrain », sans lien de parrainage).` +
+    avertissementCompteRecent(member) + '\nSi c’est une erreur : `/parrain`.');
+  return `✅ ${cible} est maintenant ton parrain. Ce choix est définitif.`;
+}
+
+function barreProgression(n, max) {
+  const plein = Math.min(10, Math.floor((n / max) * 10));
+  return '▰'.repeat(plein) + '▱'.repeat(10 - plein);
+}
+
+// « Mes filleuls » : liens et clics de chaque filleul du VA (réponse visible par lui seul)
+async function mesFilleuls(member) {
+  const filleuls = Object.entries(parrainage.filleuls).filter(([, f]) => f.parrain === member.id);
+  if (!filleuls.length) {
+    return { content: '👥 Tu n’as pas encore de filleul. Clique sur **« Mon lien de parrainage »** et partage ton lien !', embeds: [] };
+  }
+  const blocs = [];
+  for (const [id, f] of filleuls) {
+    const lignes = [`👤 **${f.nom}** — arrivé(e) le ${dateFr(f.date)}`];
+    const cles = Object.keys(liensVA).filter((k) => k.startsWith(`${id}:`));
+    if (!cles.length) lignes.push('🔗 Pas encore de lien tracking');
+    let total = 0;
+    let complet = true;
+    for (const cle of cles) {
+      const info = liensVA[cle];
+      try {
+        const j = await chiffresDuLien(info.lien, 'today');
+        const t = Math.max((await chiffresDuLien(info.lien, 'total')).eligibles, j.eligibles); // le total peut avoir du retard
+        total += t;
+        lignes.push(`🔗 ${info.lien} (${cle.split(':')[1] || '?'}) — aujourd’hui : **${j.eligibles}** · depuis le début : **${t}** clics éligibles`);
+      } catch (e) {
+        complet = false;
+        lignes.push(`🔗 ${info.lien} — ❓ statistiques indisponibles`);
+      }
+    }
+    if (complet && cles.length) await verifierPrime(id, ymd(Date.now()), total);
+    if (f.reclamee) lignes.push(`💰 Bonus de ${primeLisible()} réclamé le ${dateFr(f.reclamee)}`);
+    else if (f.prime) lignes.push(`✅ **${cfg.parrainageSeuil} clics atteints !** Clique sur **« Réclamer mon bonus »** pour tes ${primeLisible()}.`);
+    else lignes.push(`⏳ ${barreProgression(total, cfg.parrainageSeuil)} ${total}/${cfg.parrainageSeuil} clics éligibles`);
+    blocs.push(lignes.join('\n'));
+  }
+  let texte = blocs.join('\n\n');
+  if (texte.length > 4000) texte = texte.slice(0, 3990) + '\n…';
+  return {
+    content: null,
+    embeds: [new EmbedBuilder().setColor(0x5865f2).setTitle(`👥 Mes filleuls (${filleuls.length})`).setDescription(texte)
+      .setFooter({ text: `${primeLisible()} par filleul qui atteint ${cfg.parrainageSeuil} clics éligibles · clics humains des pays éligibles seulement` })],
+  };
+}
+
+// « Réclamer mon bonus » : les primes gagnées et pas encore réclamées sont signalées aux admins
+async function reclamerBonus(member) {
+  const filleuls = Object.entries(parrainage.filleuls).filter(([, f]) => f.parrain === member.id);
+  if (!filleuls.length) return '👥 Tu n’as pas encore de filleul : pas de bonus à réclamer pour l’instant.';
+  const reclames = [];
+  const enAttente = [];
+  for (const [id, f] of filleuls) {
+    let total = null;
+    if (!f.prime) {
+      try { total = await verifierPrime(id, ymd(Date.now())); } catch (e) { console.error('Parrainage :', e.message); }
+    }
+    if (f.reclamee) continue;
+    if (f.prime) {
+      f.reclamee = new Date().toISOString();
+      reclames.push(`• ${f.nom} (<@${id}>) — ${cfg.parrainageSeuil} clics atteints le ${jourLisible(f.prime)}`);
+    } else {
+      enAttente.push(`• ${f.nom} : ${total ?? '?'}/${cfg.parrainageSeuil} clics éligibles`);
+    }
+  }
+  if (!reclames.length) {
+    return '😕 Aucun bonus à réclamer pour le moment.' +
+      (enAttente.length ? `\nTes filleuls doivent atteindre **${cfg.parrainageSeuil} clics éligibles** :\n${enAttente.join('\n')}` : '\nTous tes bonus ont déjà été réclamés.');
+  }
+  await sauverParrainage();
+  const somme = reclames.length * cfg.parrainagePrime;
+  await log(`💰 <@&${cfg.adminRoleId}> ${member} réclame **${dollars(somme)}** de bonus de parrainage :\n${reclames.join('\n')}`);
+  return `✅ Bonus réclamé : **${dollars(somme)}** (${reclames.length} filleul(s)). Les admins sont prévenus et te paieront avec ta prochaine paie.`;
 }
 
 // ---------- Nettoyage des vidéos (métadonnées + petites variations invisibles) ----------
@@ -1451,15 +1551,22 @@ client.on('interactionCreate', async (interaction) => {
       }
 
       if (nom === 'installer-parrainage') {
-        const bouton = new ButtonBuilder().setCustomId('parrainage:lien').setLabel('Mon lien de parrainage').setEmoji('🤝').setStyle(ButtonStyle.Primary);
+        const boutons = [
+          ['parrainage:lien', 'Mon lien de parrainage', '🔗', ButtonStyle.Primary],
+          ['parrainage:choisir', 'Choisir mon parrain', '🤝', ButtonStyle.Secondary],
+          ['parrainage:filleuls', 'Mes filleuls', '👥', ButtonStyle.Secondary],
+          ['parrainage:reclamer', 'Réclamer mon bonus', '💰', ButtonStyle.Success],
+        ].map(([id, label, emoji, style]) => new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(style));
         await interaction.channel.send({
           content:
             '🤝 **PARRAINAGE**\n\n' +
-            'Ramène un nouveau VA dans l’agence et gagne une prime !\n\n' +
-            `💰 Tu touches **${dollars(cfg.parrainagePrime)}** par filleul, une seule fois, quand il a fait **${cfg.parrainageSeuil} clics éligibles**. C’est payé en plus par l’agence (ton filleul ne perd rien).\n\n` +
-            '👇 Clique sur le bouton pour recevoir **ton lien d’invitation personnel**, puis envoie-le à la personne. Elle doit rejoindre le serveur **avec ce lien**, sinon tu ne seras pas reconnu(e) comme parrain.\n' +
-            'Ton bonus apparaît dans « Consulter mes clics ».',
-          components: [new ActionRowBuilder().addComponents(bouton)],
+            'Bienvenue dans l’espace parrainage.\n\n' +
+            '🔗 **Mon lien de parrainage** → ton lien personnel à partager : ceux qui rejoignent avec deviennent automatiquement tes filleuls\n' +
+            '🤝 **Choisir mon parrain** → tu as été parrainé sans lien ? Choisis ton parrain (un seul choix).\n' +
+            '👥 **Mes filleuls** → suis les liens et les clics de tes filleuls\n' +
+            `💰 **Réclamer mon bonus** → dès qu’un filleul atteint ${cfg.parrainageSeuil} clics éligibles, tu gagnes ${primeLisible()}\n\n` +
+            'Les résultats sont affichés **uniquement pour toi**.',
+          components: [new ActionRowBuilder().addComponents(boutons)],
         });
         return interaction.reply({ content: '✅ Bouton de parrainage installé.', flags: MessageFlags.Ephemeral });
       }
@@ -1511,6 +1618,15 @@ client.on('interactionCreate', async (interaction) => {
         for (const morceau of suite) await interaction.followUp({ content: morceau, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
         return;
       }
+    }
+
+    // ===== Liste « Choisir mon parrain » : le VA a sélectionné son parrain =====
+    if (interaction.isUserSelectMenu() && interaction.customId === 'parrainage:choix') {
+      if (!estVA(interaction.member)) {
+        return interaction.update({ content: '⛔ Réservé aux VA.', components: [] });
+      }
+      const cible = await interaction.guild.members.fetch(interaction.values[0]).catch(() => null);
+      return interaction.update({ content: await choisirParrain(interaction.member, cible), components: [], allowedMentions: { parse: [] } });
     }
 
     if (!interaction.isButton()) return;
@@ -1585,6 +1701,35 @@ client.on('interactionCreate', async (interaction) => {
       const nb = Object.values(parrainage.filleuls).filter((x) => x.parrain === interaction.user.id).length;
       return interaction.editReply({ embeds: [new EmbedBuilder().setColor(0x57f287).setTitle('🤝 Ton lien de parrainage')
         .setDescription(`**${lien}**\n\nEnvoie ce lien à la personne que tu veux faire entrer dans l’agence. Elle doit rejoindre le serveur **avec ce lien**.\nC’est **toujours le même** : tu peux recliquer sur le bouton pour le retrouver.\n\n👥 Filleuls pour l’instant : **${nb}**`)] });
+    }
+
+    // ===== Autres boutons du parrainage (réponses visibles par le VA seul) =====
+    if (['parrainage:choisir', 'parrainage:filleuls', 'parrainage:reclamer'].includes(interaction.customId)) {
+      if (!estVA(interaction.member)) {
+        return interaction.reply({ content: '⛔ Ce bouton est réservé aux VA.', flags: MessageFlags.Ephemeral });
+      }
+      if (interaction.customId === 'parrainage:choisir') {
+        const deja = parrainage.filleuls[interaction.user.id];
+        if (deja) {
+          return interaction.reply({ content: `ℹ️ Tu as déjà un parrain : <@${deja.parrain}>. Ce choix ne peut pas être changé (en cas d’erreur, demande à un admin).`, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        }
+        const liste = new UserSelectMenuBuilder().setCustomId('parrainage:choix').setPlaceholder('Choisis ton parrain').setMinValues(1).setMaxValues(1);
+        return interaction.reply({
+          content: '🤝 Qui t’a fait entrer dans l’agence ? Choisis ton parrain dans la liste.\n⚠️ **Un seul choix, définitif.**',
+          components: [new ActionRowBuilder().addComponents(liste)],
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+      const dernier = anticlicStats.get(interaction.user.id) || 0;
+      if (Date.now() - dernier < 5_000) {
+        return interaction.reply({ content: '⏳ Attends quelques secondes entre deux demandes.', flags: MessageFlags.Ephemeral });
+      }
+      anticlicStats.set(interaction.user.id, Date.now());
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      if (interaction.customId === 'parrainage:filleuls') {
+        return interaction.editReply({ ...(await mesFilleuls(interaction.member)), allowedMentions: { parse: [] } });
+      }
+      return interaction.editReply({ content: await reclamerBonus(interaction.member), allowedMentions: { parse: [] } });
     }
 
     // ===== Bouton « Reçois mon lien tracking » : donne le lien Short.io personnel du VA =====
