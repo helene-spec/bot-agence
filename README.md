@@ -231,6 +231,36 @@ Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short
 
 ---
 
+## 📡 Radar des faux clics
+Le bot vérifie chaque clic sur le lien d’un VA et **ne paie que les vrais** (0,04 $ par vrai clic éligible).
+
+**Ce que Short.io donne, clic par clic** : date, lien, IP, pays, ville, système (Android, iPhone, Windows…), navigateur, provenance (le site d’où vient le clic) et « humain ou robot ». **Ce qu’il ne donne pas** : le détail de l’appareil (le « user agent »), donc le bot ne peut pas savoir si le clic vient de l’appli Instagram elle-même ; il se fie à la provenance. Pour les visiteurs européens, Short.io cache la fin de l’IP : leur réseau n’est pas vérifié (les autres règles s’appliquent). Avec l’offre gratuite : 1000 clics par demande (le bot lit page par page) et pas de filtre côté Short.io (le bot trie lui-même).
+
+**Le réseau de chaque IP** (Orange, Free, M247, OVH, AWS…) vient du service gratuit **Team Cymru**.
+
+**Un clic est faux si :**
+- 🖥️ **VPN / serveur** : il vient d’un hébergeur ou d’un VPN (M247, OVH, AWS, Google Cloud, DigitalOcean, NordVPN… et les robots de Facebook déguisés en humains) ;
+- 🔁 **clic répété** : même IP, même appareil, même ville, sur le même lien, moins de 24 h après un clic compté ;
+- 💻 **ordinateur** : un VA a au moins 3 clics d’ordinateur **et** plus de 20 % de ses clics viennent d’un ordinateur (les fans Instagram sont sur téléphone) ;
+- 🌐 **provenance** : le clic ne vient pas d’Instagram, Facebook ou Threads (Google, un autre site, ou lien ouvert directement) ;
+- 🌍 **pays non éligible** (ceux de `PAYS_ELIGIBLES`).
+
+Les **robots** (aperçus de lien créés par Facebook, Instagram…) ne comptent jamais comme des visites et ne sont jamais payés.
+
+**Paie** : les faux clics sont retirés partout (`/stats`, `#daily-stat`, « Consulter mes clics », seuil du parrainage). Le VA voit seulement « 🛡️ Clics non retenus (contrôle qualité) », sans le détail. Si le radar ne répond pas, les clics sont comptés comme avant et tu es prévenue dans `#bot-admin`.
+
+**Catégories des VA** (selon leur % de faux clics) : 🔴 **Suspect** dès 30 % · 🟠 **À surveiller** dès 10 % · ⚪ **À suivre** (des faux clics, mais moins de 10 visites : trop tôt pour juger) · 🟢 **Propre**.
+
+**`/radar`** (admins, visible par toi seule) : en haut le total des visites, vrais et faux clics, et le nombre de VA par catégorie ; puis chaque VA avec ✅ vrais · ❌ faux (%) · 💰 à payer, et une ligne ↳ qui explique (ex. « 14 via VPN/serveur (M247, Suisse) »). Boutons **Aujourd’hui / 7 jours / 30 jours**.
+
+**Rapport automatique** chaque **dimanche à 21h30** dans `#bot-admin` (7 derniers jours).
+
+**Réglages** (variables, voir `.env.example`) : `RADAR_SEUIL_SUSPECT`, `RADAR_SEUIL_SURVEILLER`, `RADAR_MIN_VISITES`, `RADAR_MAX_ORDINATEUR`, `RADAR_PROVENANCE_VIDE` (`vrai` pour payer les liens ouverts directement), `RADAR_RESEAUX_SUSPECTS`, `RADAR_HEURE`. Sur Railway : onglet **Variables** du service, puis le bot redémarre tout seul.
+
+**Avertir les VA suspects (désactivé par défaut)** : mets `RADAR_AVERTIR_VA=oui`. Avec le rapport du dimanche, chaque VA 🔴 reçoit alors un message privé poli (au plus un par semaine) ; tu vois dans `#bot-admin` à qui il a été envoyé.
+
+Les données du radar (réseaux déjà identifiés, rapports, avertissements) sont dans le dossier de données (`/data` sur Railway) et incluses dans `/sauvegarde` et `/restaurer`.
+
 ## 🤝 Parrainage
 Un VA ramène un nouveau VA : il devient son **parrain** et touche une **prime unique de 10 $** quand son filleul a fait **500 clics éligibles** depuis son arrivée (payée en plus par l’agence, le filleul ne perd rien). Le seuil de 500 clics protège contre les faux comptes.
 

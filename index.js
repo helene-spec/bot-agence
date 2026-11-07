@@ -16,6 +16,7 @@ const path = require('node:path');
 const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { execFile } = require('node:child_process');
+const dns = require('node:dns').promises;
 const ffmpegPath = require('ffmpeg-static');
 
 // ---------- Où le bot garde ses données (vidéos déjà envoyées, liens des VA, parrainage…) ----------
@@ -57,6 +58,15 @@ const cfg = {
   telegramCanalId: (process.env.TELEGRAM_CANAL_ID || '').trim() || null,
   parrainagePrime: prixLu(process.env.PARRAINAGE_PRIME, 10),
   parrainageSeuil: parseInt(process.env.PARRAINAGE_SEUIL || '500', 10),
+  // Radar des faux clics (voir README)
+  radarSeuilSuspect: parseInt(process.env.RADAR_SEUIL_SUSPECT || '30', 10),       // % de faux clics → 🔴
+  radarSeuilSurveiller: parseInt(process.env.RADAR_SEUIL_SURVEILLER || '10', 10), // % de faux clics → 🟠
+  radarMinVisites: parseInt(process.env.RADAR_MIN_VISITES || '10', 10),           // moins de visites → ⚪
+  radarMaxOrdinateur: parseInt(process.env.RADAR_MAX_ORDINATEUR || '20', 10),     // % de clics d'ordinateur toléré
+  radarProvenanceVide: /^(vrai|oui|true)$/i.test((process.env.RADAR_PROVENANCE_VIDE || '').trim()), // lien ouvert directement = vrai clic ?
+  radarReseauxSuspects: (process.env.RADAR_RESEAUX_SUSPECTS || '').split(/[,;]+/).map((s) => s.trim()).filter(Boolean),
+  radarHeure: /^\d{1,2}:\d{2}$/.test(process.env.RADAR_HEURE || '') ? process.env.RADAR_HEURE : '21:30', // le dimanche
+  radarAvertirVA: /^(oui|true|1|on)$/i.test((process.env.RADAR_AVERTIR_VA || '').trim()),
   googleApiKey: process.env.GOOGLE_API_KEY,
   driveDossierId: idDossierDrive(process.env.GDRIVE_DOSSIER),
 };
@@ -717,26 +727,378 @@ async function statsShortio(lien, corps) {
 
 // periode : 'today' (aujourd'hui), 'yesterday' (hier) ou 'total' (depuis la création), dans le fuseau du bot,
 // ou { period: 'custom', startDate: 'aaaa-mm-jj', endDate: 'aaaa-mm-jj' } (date de fin EXCLUE par Short.io)
+// Les faux clics repérés par le radar (VPN/serveur, clic répété, provenance, ordinateur) sont retirés des
+// clics éligibles : retires = combien. Si le radar est indisponible, retires = null et rien n'est retiré.
 async function chiffresDuLien(lien, periode) {
   const corpsPeriode = typeof periode === 'string' ? { period: periode } : periode;
   const tous = await statsShortio(lien, { ...corpsPeriode, skipTops: true });
   const total = Number(tous.totalClicks) || 0;
   const humains = Math.min(Number(tous.humanClicks) || 0, total);
-  let eligibles = 0;
+  let eligiblesShortio = 0;
   let pays = [];
   if (humains > 0 && cfg.paysEligibles.length) {
     const elig = await statsShortio(lien, { ...corpsPeriode, include: { human: true, countries: cfg.paysEligibles } });
-    eligibles = Math.min(Number(elig.humanClicks) || 0, humains);
+    eligiblesShortio = Math.min(Number(elig.humanClicks) || 0, humains);
     pays = (elig.country || [])
       .filter((p) => cfg.paysEligibles.includes(String(p.country).toUpperCase()) && Number(p.score) > 0)
       .sort((a, b) => b.score - a.score)
       .map((p) => `${p.countryName || p.country} (${String(p.country).toUpperCase()}) : ${p.score}`);
   }
-  return { total, humains, bots: total - humains, eligibles, nonEligibles: humains - eligibles, pays };
+  let retires = 0;
+  if (eligiblesShortio > 0) {
+    try {
+      const s = (await radarPeriode(corpsPeriode)).get(new URL(lien).pathname);
+      retires = Math.min(s?.fauxPayes || 0, eligiblesShortio);
+    } catch (e) {
+      retires = null;
+      signalerRadarIndisponible(e);
+    }
+  }
+  const eligibles = eligiblesShortio - (retires || 0);
+  return { total, humains, bots: total - humains, eligibles, nonEligibles: humains - eligiblesShortio, retires, pays };
 }
 
 function montant(clicsEligibles) {
   return `$${(clicsEligibles * cfg.prixParClic).toFixed(2)}`;
+}
+
+// ---------- Radar des faux clics : ne payer que les vrais clics ----------
+// Ce que Short.io donne (API « last_clicks », clic par clic) : date, lien, IP, pays, ville, système (Android,
+// iOS, Windows…), navigateur, provenance (site d'où vient le clic) et « humain ou robot ». PAS le « user agent »
+// complet (on ne voit donc pas si le clic vient de l'appli Instagram elle-même). Offre gratuite : 1000 clics par
+// demande (le bot lit page par page) et pas de filtre côté Short.io (le bot trie lui-même par lien).
+// Le réseau de chaque IP (ASN : Orange, Free, M247, OVH…) vient du service gratuit de Team Cymru, par DNS.
+// Un clic est FAUX si : pays non éligible, VPN/serveur, provenance hors Instagram/Facebook/Threads, clic répété
+// (même IP + même appareil sur le même lien en moins de 24 h), ou trop de clics d'ordinateur chez ce VA.
+// Les robots (aperçus de lien) ne sont jamais comptés comme des visites, ni payés.
+const FICHIER_RESEAUX = path.join(DOSSIER_DONNEES, 'radar-reseaux.json');
+const FICHIER_AVERTISSEMENTS = path.join(DOSSIER_DONNEES, 'radar-avertissements.json');
+const FICHIER_RAPPORTS = path.join(DOSSIER_DONNEES, 'radar-rapports.json');
+const reseauxConnus = chargerJson(FICHIER_RESEAUX, {});              // bloc d'IP -> { asn, nom, pays, date }
+const avertissementsRadar = chargerJson(FICHIER_AVERTISSEMENTS, {}); // idDiscord -> date du dernier MP
+const rapportsRadar = chargerJson(FICHIER_RAPPORTS, { semaines: [] }); // résumés des rapports du dimanche
+let reseauxModifies = false;
+
+// Réseaux de serveurs, d'hébergeurs et de VPN : un vrai fan sur son téléphone n'en vient pas
+const RESEAUX_SERVEURS = [
+  [/FACEBOOK/i, 'Facebook (robot Meta)'], [/M247/i, 'M247'], [/\bOVH/i, 'OVH'], [/AMAZON|\bAWS\b/i, 'Amazon AWS'],
+  [/GOOGLE/i, 'Google Cloud'], [/DIGITALOCEAN/i, 'DigitalOcean'], [/MICROSOFT/i, 'Microsoft Azure'], [/HETZNER/i, 'Hetzner'],
+  [/LINODE/i, 'Linode'], [/VULTR|CHOOPA|CONSTANT COMPANY/i, 'Vultr'], [/ORACLE/i, 'Oracle Cloud'],
+  [/DATACAMP|CDN77/i, 'Datacamp (VPN)'], [/LEASEWEB/i, 'Leaseweb'], [/CONTABO/i, 'Contabo'], [/HOSTINGER/i, 'Hostinger'],
+  [/SCALEWAY|ONLINE S\.?A\.?S/i, 'Scaleway'], [/IONOS/i, 'IONOS'], [/ALIBABA|ALICLOUD/i, 'Alibaba Cloud'],
+  [/TENCENT/i, 'Tencent Cloud'], [/HUAWEI.?CLOUD/i, 'Huawei Cloud'], [/PACKETHUB|TEFINCOM/i, 'NordVPN'],
+  [/31173 SERVICES|MULLVAD/i, 'Mullvad VPN'], [/PROTON/i, 'Proton VPN'], [/CLOUVIDER/i, 'Clouvider'],
+  [/DATAPACKET|CDNEXT/i, 'DataPacket (VPN)'], [/ZENLAYER/i, 'Zenlayer'], [/G-?CORE/i, 'G-Core'], [/PSYCHZ/i, 'Psychz'],
+  [/QUADRANET/i, 'QuadraNet'], [/COLOCROSSING/i, 'ColoCrossing'], [/HIVELOCITY/i, 'Hivelocity'], [/TZULO/i, 'Tzulo'],
+  [/XTOM/i, 'xTom'], [/WORLDSTREAM/i, 'WorldStream'], [/NFORCE/i, 'NForce'], [/SERVERIUS/i, 'Serverius'],
+  [/KAMATERA/i, 'Kamatera'], [/HOSTWINDS/i, 'Hostwinds'], [/RACKNERD/i, 'RackNerd'], [/FRANTECH|BUYVM/i, 'BuyVM'],
+  [/PERFORMIVE/i, 'Performive'], [/HOSTROYALE/i, 'HostRoyale'], [/IPXO/i, 'IPXO'], [/MELBICOM/i, 'Melbicom'],
+  [/HOSTING|DATACENTER|DATA CENTER|\bVPS\b|SERVERS?\b|COLOCATION/i, null], // null : on affiche le nom du réseau
+];
+const OS_ORDINATEUR = /^(windows|mac|os x|linux|ubuntu|chrome ?os|fedora|debian)/i;
+const PROVENANCES_OK = /(^|\.)(instagram\.com|facebook\.com|fb\.com|fb\.me|threads\.net|threads\.com|messenger\.com)$/i;
+
+// Short.io donne le pays en toutes lettres (« United States ») : on retrouve le code (US)
+const NOMS_PAYS_EN = new Intl.DisplayNames(['en'], { type: 'region' });
+const NOMS_PAYS_FR = new Intl.DisplayNames(['fr'], { type: 'region' });
+const CODE_DU_PAYS = new Map(Object.entries({
+  'united states of america': 'US', 'great britain': 'GB', england: 'GB', 'czech republic': 'CZ', turkey: 'TR',
+  'russian federation': 'RU', 'hong kong': 'HK', macao: 'MO', macau: 'MO', 'viet nam': 'VN', 'ivory coast': 'CI',
+  "cote d'ivoire": 'CI', 'democratic republic of the congo': 'CD', 'republic of the congo': 'CG', 'south korea': 'KR',
+}));
+for (let a = 65; a <= 90; a++) {
+  for (let b = 65; b <= 90; b++) {
+    const code = String.fromCharCode(a, b);
+    try { // on ignore les anciens codes (FX France métropolitaine, DD Allemagne de l'Est…)
+      if (Intl.getCanonicalLocales(`und-${code}`)[0] !== `und-${code}`) continue;
+      const nom = NOMS_PAYS_EN.of(code)?.toLowerCase();
+      if (nom && nom !== code.toLowerCase() && !CODE_DU_PAYS.has(nom)) CODE_DU_PAYS.set(nom, code);
+    } catch { /* code inexistant */ }
+  }
+}
+function codePays(pays) {
+  const v = String(pays || '').trim();
+  return /^[a-z]{2}$/i.test(v) ? v.toUpperCase() : CODE_DU_PAYS.get(v.toLowerCase()) || null;
+}
+function paysEnFrancais(code, brut) {
+  try { return code ? NOMS_PAYS_FR.of(code) : brut || 'pays inconnu'; } catch { return brut || code; }
+}
+
+function avecDelai(promesse, ms) {
+  return Promise.race([promesse, new Promise((_, rejeter) => setTimeout(() => rejeter(new Error('délai dépassé')), ms))]);
+}
+// IPv6 écrite en entier, chiffre par chiffre (format demandé par le DNS de Team Cymru)
+function chiffresIPv6(ip) {
+  const [gauche, droite = ''] = ip.split('::');
+  const a = gauche ? gauche.split(':') : [];
+  const b = droite ? droite.split(':') : [];
+  const groupes = ip.includes('::') ? [...a, ...Array(8 - a.length - b.length).fill('0'), ...b] : a;
+  return groupes.map((g) => g.padStart(4, '0')).join('').split('');
+}
+
+// Réseau (ASN) d'une IP, gardé en mémoire 30 jours par bloc d'adresses. null si inconnu.
+// Pour les visiteurs européens, Short.io masque la fin de l'IP : on ne cherche pas leur réseau.
+async function reseauDe(ip) {
+  const v4 = /^\d+\.\d+\.\d+\.\d+$/.test(ip || '');
+  if (!ip || (!v4 && !/^[\da-f:]+$/i.test(ip)) || /\.0\.0$/.test(ip)) return null;
+  const bloc = v4 ? ip.split('.').slice(0, 3).join('.') : chiffresIPv6(ip).slice(0, 12).join('');
+  const connu = reseauxConnus[bloc];
+  if (connu && Date.now() - Date.parse(connu.date) < 30 * 86_400_000) return connu;
+  try {
+    const question = v4
+      ? `${ip.split('.').reverse().join('.')}.origin.asn.cymru.com`
+      : `${chiffresIPv6(ip).reverse().join('.')}.origin6.asn.cymru.com`;
+    const [origine] = await avecDelai(dns.resolveTxt(question), 4000);
+    const [asn, , pays] = origine.join('').split('|').map((s) => s.trim());
+    const numero = asn.split(' ')[0];
+    const [description] = await avecDelai(dns.resolveTxt(`AS${numero}.asn.cymru.com`), 4000);
+    const r = { asn: numero, nom: description.join('').split('|').pop().trim(), pays, date: new Date().toISOString() };
+    reseauxConnus[bloc] = r;
+    reseauxModifies = true;
+    return r;
+  } catch {
+    return connu || null;
+  }
+}
+
+// Nom à afficher si ce réseau est un serveur / VPN, sinon null
+function reseauServeur(reseau) {
+  if (!reseau?.nom) return null;
+  const supp = cfg.radarReseauxSuspects.find((mot) => reseau.nom.toLowerCase().includes(mot.toLowerCase()));
+  if (supp) return supp;
+  const trouve = RESEAUX_SERVEURS.find(([motif]) => motif.test(reseau.nom));
+  if (!trouve) return null;
+  // « M247 - M247 Europe SRL, RO » → « M247 Europe SRL »
+  return trouve[1] || reseau.nom.split(' - ').pop().replace(/,\s*[A-Z]{2}$/, '').trim();
+}
+
+let idDomaineShortio = null;
+async function idDomaine() {
+  if (idDomaineShortio) return idDomaineShortio;
+  const hote = cfg.shortioDomain || new URL(Object.values(liensVA)[0]?.lien || 'https://x').hostname;
+  const domaines = await appelShortio('https://api.short.io/api/domains');
+  const d = domaines.find((x) => x.hostname === hote);
+  if (!d) throw new Error(`domaine ${hote} introuvable dans Short.io`);
+  idDomaineShortio = d.id;
+  return d.id;
+}
+
+// Tous les clics bruts du domaine sur la période (page par page : 1000 au plus par page avec l'offre gratuite)
+async function telechargerClics(corpsPeriode) {
+  const domaine = await idDomaine();
+  const clics = new Map();
+  let avant = null;
+  for (let page = 0; page < 50; page++) {
+    const r = await fetch(`https://statistics.short.io/statistics/domain/${domaine}/last_clicks`, {
+      method: 'POST',
+      headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ tz: cfg.fuseau, ...corpsPeriode, limit: 1000, ...(avant && { beforeDate: avant }) }),
+    });
+    if (!r.ok) throw Object.assign(new Error(`Short.io (clics détaillés) a répondu ${r.status}`), { status: r.status });
+    const lot = await r.json();
+    const avantLot = clics.size;
+    for (const c of lot) clics.set(`${c.dt}|${c.ip}|${c.path}`, c); // les pages se chevauchent d'un clic
+    if (lot.length < 1000 || clics.size === avantLot) break;
+    avant = lot.reduce((min, c) => (Date.parse(c.dt) < Date.parse(min) ? c.dt : min), lot[0].dt);
+  }
+  return [...clics.values()];
+}
+
+function statsRadarVides() {
+  return { visites: 0, robots: 0, vrais: 0, faux: 0, fauxPayes: 0, raisons: {} };
+}
+function noterFaux(s, raison, detail, payable) {
+  s.faux++;
+  if (payable) s.fauxPayes++; // aurait été payé sans le radar (pays éligible)
+  const r = (s.raisons[raison] ||= { n: 0, details: {} });
+  r.n++;
+  if (detail) r.details[detail] = (r.details[detail] || 0) + 1;
+}
+
+// Classe chaque clic humain : vrai ou faux (avec la raison). Renvoie chemin du lien ("/abc") -> statistiques.
+async function analyserClics(clics) {
+  const humains = clics.filter((c) => c.human);
+  const reseaux = new Map();
+  for (const ip of new Set(humains.map((c) => c.ip).filter(Boolean))) reseaux.set(ip, await reseauDe(ip));
+  if (reseauxModifies) {
+    reseauxModifies = false;
+    await sauverJson(FICHIER_RESEAUX, reseauxConnus);
+  }
+  const parLien = new Map();
+  const vus = new Map();   // chemin -> (personne -> moment du dernier clic compté)
+  const vrais = new Map(); // chemin -> clics vrais (pour la règle « ordinateur »)
+  for (const c of [...clics].sort((a, b) => Date.parse(a.dt) - Date.parse(b.dt))) {
+    if (!parLien.has(c.path)) { parLien.set(c.path, statsRadarVides()); vus.set(c.path, new Map()); vrais.set(c.path, []); }
+    const s = parLien.get(c.path);
+    if (!c.human) { s.robots++; continue; }
+    s.visites++;
+    const code = codePays(c.country);
+    const paysOk = Boolean(code && cfg.paysEligibles.includes(code));
+    const serveur = reseauServeur(reseaux.get(c.ip));
+    const hote = String(c.refhost || '').toLowerCase();
+    let raison = null;
+    let detail = null;
+    if (!paysOk) { raison = 'pays'; detail = paysEnFrancais(code, c.country); }
+    else if (serveur) { raison = 'serveur'; detail = `${serveur}, ${paysEnFrancais(code, c.country)}`; }
+    else if (hote ? !PROVENANCES_OK.test(hote) : !/instagram|facebook|threads|messenger/i.test(c.social || '') && !cfg.radarProvenanceVide) {
+      raison = 'provenance';
+      detail = hote || 'lien ouvert directement';
+    } else {
+      const personne = [c.ip, c.os, c.browser, c.city].join('|');
+      const dernier = vus.get(c.path).get(personne);
+      if (dernier && Date.parse(c.dt) - dernier < 24 * 3_600_000) raison = 'repete';
+      else vus.get(c.path).set(personne, Date.parse(c.dt));
+    }
+    if (raison) noterFaux(s, raison, detail, paysOk);
+    else vrais.get(c.path).push(c);
+  }
+  // Trop de clics d'ordinateur (au moins 3, et plus de RADAR_MAX_ORDINATEUR %) : ceux-là ne comptent pas
+  for (const [chemin, s] of parLien) {
+    const liste = vrais.get(chemin);
+    const pc = liste.filter((c) => OS_ORDINATEUR.test(c.os || ''));
+    if (pc.length >= 3 && pc.length * 100 > liste.length * cfg.radarMaxOrdinateur) {
+      for (let i = 0; i < pc.length; i++) noterFaux(s, 'ordinateur', null, true);
+      s.vrais = liste.length - pc.length;
+    } else s.vrais = liste.length;
+  }
+  return parLien;
+}
+
+// Analyse d'une période, gardée 1 minute (un /stats ou un rapport interroge Short.io une seule fois)
+const cacheRadar = new Map();
+function radarPeriode(corpsPeriode) {
+  const cle = JSON.stringify(corpsPeriode);
+  const deja = cacheRadar.get(cle);
+  if (deja && Date.now() - deja.t < 60_000) return deja.promesse;
+  const promesse = telechargerClics(corpsPeriode).then(analyserClics);
+  cacheRadar.set(cle, { t: Date.now(), promesse });
+  promesse.catch(() => cacheRadar.delete(cle));
+  for (const [k, v] of cacheRadar) if (Date.now() - v.t > 600_000) cacheRadar.delete(k);
+  return promesse;
+}
+
+let dernierAvisRadar = 0;
+function signalerRadarIndisponible(e) {
+  console.error('Radar des faux clics :', e.message);
+  if (Date.now() - dernierAvisRadar < 6 * 3_600_000) return;
+  dernierAvisRadar = Date.now();
+  log(`⚠️ **Radar des faux clics indisponible** (${e.message}) : les clics sont comptés sans ce contrôle pour le moment.`);
+}
+
+const PERIODES_RADAR = {
+  today: { titre: 'Aujourd’hui', corps: { period: 'today' } },
+  last7: { titre: '7 derniers jours', corps: { period: 'last7' } },
+  last30: { titre: '30 derniers jours', corps: { period: 'last30' } },
+};
+const CATEGORIES_RADAR = [
+  ['suspect', '🔴', 'Suspects'], ['surveiller', '🟠', 'À surveiller'], ['suivre', '⚪', 'À suivre'], ['propre', '🟢', 'Propres'],
+];
+
+function categorieRadar(s) {
+  if (!s.faux) return 'propre';
+  if (s.visites < cfg.radarMinVisites) return 'suivre';
+  const pct = (s.faux * 100) / s.visites;
+  if (pct >= cfg.radarSeuilSuspect) return 'suspect';
+  if (pct >= cfg.radarSeuilSurveiller) return 'surveiller';
+  return 'propre';
+}
+
+const pourcent = (n, sur) => (sur ? Math.round((n * 100) / sur) : 0);
+
+// « 14 via VPN/serveur (M247, Suisse) · 3 clics répétés »
+function raisonsEnClair(s) {
+  const texte = {
+    serveur: (n) => `${n} via VPN/serveur`,
+    repete: (n) => `${n} clic${n > 1 ? 's' : ''} répété${n > 1 ? 's' : ''} par la même personne`,
+    ordinateur: (n) => `${n} depuis un ordinateur`,
+    provenance: (n) => `${n} hors Instagram/Facebook/Threads`,
+    pays: (n) => `${n} de pays non éligible${n > 1 ? 's' : ''}`,
+  };
+  return Object.entries(s.raisons).sort((a, b) => b[1].n - a[1].n).map(([raison, { n, details }]) => {
+    const top = Object.entries(details).sort((a, b) => b[1] - a[1]);
+    const precision = top.slice(0, 2).map(([d, k]) => (top.length > 1 ? `${d} : ${k}` : d)).join(' · ') + (top.length > 2 ? ' …' : '');
+    return texte[raison](n) + (precision ? ` (${precision})` : '');
+  }).join(' · ');
+}
+
+// Rapport du radar pour une période : { embed, vas } (vas : une ligne par VA avec sa catégorie)
+async function rapportRadar(choix) {
+  const p = PERIODES_RADAR[choix] || PERIODES_RADAR.last7;
+  const analyse = await radarPeriode(p.corps);
+  const vas = Object.entries(liensVA).map(([cle, info]) => {
+    const s = analyse.get(new URL(info.lien).pathname) || statsRadarVides();
+    return { id: cle.split(':')[0], nom: info.nom, s, categorie: categorieRadar(s) };
+  });
+  const somme = (champ) => vas.reduce((t, v) => t + v.s[champ], 0);
+  const [visites, vrais, faux, robots] = ['visites', 'vrais', 'faux', 'robots'].map(somme);
+  const nb = (cat) => vas.filter((v) => v.categorie === cat).length;
+  const lignes = [
+    `👀 Visites : **${visites}** · ✅ Vrais clics : **${vrais}** · ❌ Faux clics : **${faux} (${pourcent(faux, visites)} %)**`,
+    CATEGORIES_RADAR.map(([cat, emoji, nom]) => `${emoji} ${nom} : **${nb(cat)}**`).join(' · '),
+  ];
+  if (robots) lignes.push(`_🤖 ${robots} robot${robots > 1 ? 's' : ''} (aperçus de lien) ignoré${robots > 1 ? 's' : ''}, jamais payé${robots > 1 ? 's' : ''}._`);
+  for (const [cat, emoji, nom] of CATEGORIES_RADAR.slice(0, 3)) {
+    const groupe = vas.filter((v) => v.categorie === cat).sort((a, b) => b.s.faux - a.s.faux);
+    if (!groupe.length) continue;
+    lignes.push('', `${emoji} **${nom.toUpperCase()}**`);
+    for (const v of groupe) {
+      lignes.push(`**${v.nom}** — ✅ ${v.s.vrais} · ❌ ${v.s.faux} (${pourcent(v.s.faux, v.s.visites)} %) · 💰 ${montant(v.s.vrais)}`);
+      lignes.push(`↳ ${raisonsEnClair(v.s)}`);
+    }
+  }
+  const propres = vas.filter((v) => v.categorie === 'propre').sort((a, b) => b.s.vrais - a.s.vrais);
+  if (propres.length) {
+    lignes.push('', `🟢 **PROPRES** : ` + propres.map((v) => (v.s.visites
+      ? `${v.nom} ✅ ${v.s.vrais}${v.s.faux ? ` ❌ ${v.s.faux}` : ''} · ${montant(v.s.vrais)}`
+      : `${v.nom} (aucune visite)`)).join(' — '));
+  }
+  if (!vas.length) lignes.push('', '_Aucun VA n’a encore de lien tracking._');
+  let description = lignes.join('\n');
+  if (description.length > 4000) description = description.slice(0, 3990) + '\n…';
+  const embed = new EmbedBuilder()
+    .setColor(nb('suspect') ? 0xed4245 : nb('surveiller') ? 0xf0a020 : 0x57f287)
+    .setTitle(`📡 Radar des faux clics — ${p.titre}`)
+    .setDescription(description)
+    .setFooter({ text: `💰 ${montant(1).replace('$', '')} $ par vrai clic · 🔴 dès ${cfg.radarSeuilSuspect} % de faux · 🟠 dès ${cfg.radarSeuilSurveiller} % · ⚪ moins de ${cfg.radarMinVisites} visites · ${new Date().toLocaleTimeString('fr-FR', { timeZone: cfg.fuseau, hour: '2-digit', minute: '2-digit' })}` });
+  return { embed, vas, totaux: { visites, vrais, faux, robots } };
+}
+
+function boutonsRadar(actif) {
+  return new ActionRowBuilder().addComponents(Object.entries(PERIODES_RADAR).map(([choix, p]) =>
+    new ButtonBuilder().setCustomId(`radar:${choix}`).setLabel(p.titre === '7 derniers jours' ? '7 jours' : p.titre === '30 derniers jours' ? '30 jours' : p.titre)
+      .setStyle(choix === actif ? ButtonStyle.Primary : ButtonStyle.Secondary)));
+}
+
+// Rapport du dimanche soir dans #bot-admin (+ message privé aux suspects si RADAR_AVERTIR_VA=oui)
+async function rapportRadarHebdo() {
+  const { embed, vas, totaux } = await rapportRadar('last7');
+  const ch = await client.channels.fetch(cfg.logChannelId);
+  await ch.send({ content: '📡 **Rapport de la semaine**', embeds: [embed], components: [boutonsRadar('last7')], allowedMentions: { parse: [] } });
+  rapportsRadar.semaines = [...rapportsRadar.semaines, {
+    date: new Date().toISOString(), ...totaux,
+    vas: vas.map((v) => ({ id: v.id, nom: v.nom, categorie: v.categorie, visites: v.s.visites, vrais: v.s.vrais, faux: v.s.faux })),
+  }].slice(-26);
+  await sauverJson(FICHIER_RAPPORTS, rapportsRadar);
+  if (!cfg.radarAvertirVA) return;
+  const avertis = [];
+  for (const v of vas.filter((x) => x.categorie === 'suspect')) {
+    if (Date.now() - Date.parse(avertissementsRadar[v.id] || 0) < 6 * 86_400_000) continue;
+    try {
+      const user = await client.users.fetch(v.id);
+      await user.send(`⚠️ Bonjour ${v.nom},\nnotre contrôle qualité a repéré beaucoup de clics non valables sur ton lien cette semaine ` +
+        `(**${v.s.faux}** sur ${v.s.visites} visites). Ces clics ne sont **pas payés**.\n` +
+        'Partage ton lien uniquement sur Instagram, Facebook ou Threads, auprès de vrais abonnés : pas de VPN, pas de clics automatiques, pas de clics répétés.\n' +
+        'Si tu penses que c’est une erreur, parles-en à un admin.');
+      avertissementsRadar[v.id] = new Date().toISOString();
+      avertis.push(`${v.nom} ✅`);
+    } catch {
+      avertis.push(`${v.nom} ❌ (messages privés fermés)`);
+    }
+  }
+  if (avertis.length) {
+    await sauverJson(FICHIER_AVERTISSEMENTS, avertissementsRadar);
+    await log(`📩 Avertissement du radar envoyé en privé : ${avertis.join(', ')}`);
+  }
 }
 
 function beaucoupDeBots({ humains, bots }) {
@@ -807,9 +1169,11 @@ async function bilanClics(periode = 'today', { avecAbonnes = false } = {}) {
       `👥 Clics humains : **${j.humains}**`,
       `✅ Clics éligibles : **${j.eligibles}**`,
       `❌ Clics non éligibles : **${j.nonEligibles}**`,
+      ...(j.retires ? [`🛡️ Faux clics retirés (radar) : **${j.retires}**`] : []),
       `💰 Montant : **${montant(j.eligibles)}**`,
     ];
     if (j.pays.length) lignes.push(`🌍 Pays éligibles : ${j.pays.join(', ')}`);
+    if (j.retires === null) lignes.push('⚠️ Radar des faux clics indisponible : clics non contrôlés');
     if (avecTelegram) {
       const s = abonnesDuVA(cle, jour);
       lignes.push(`📲 Nouveaux abonnés : **${s.nouveaux}**${s.partis ? ` (partis : ${s.partis})` : ''}`);
@@ -825,7 +1189,7 @@ async function bilanClics(periode = 'today', { avecAbonnes = false } = {}) {
   const pied = [
     `💵 **Total : ${totalEligibles} clics éligibles · ${montant(totalEligibles)}**`,
     `_Tarif : ${montant(1).replace('$', '')} $ par clic éligible (250 clics = ${montant(250)}). Pays éligibles : ${cfg.paysEligibles.join(', ') || 'aucun'}.` +
-      ' Seuls les clics humains comptent, d’après Short.io (les clics de bots ne sont jamais payés).' +
+      ' Seuls les clics humains comptent, d’après Short.io (les clics de bots ne sont jamais payés), moins les faux clics repérés par le radar.' +
       (periode === 'today' ? ' Le total « depuis la création » peut avoir quelques heures de retard.' : '') + '_',
   ].join('\n');
   return [titre, ...blocs, pied].join('\n\n');
@@ -891,6 +1255,7 @@ async function mesClics(member, choix, frais = false) {
         `👥 Clics humains : **${c.humains}**`,
         `✅ Clics éligibles : **${c.eligibles}**`,
         `❌ Clics non éligibles : **${c.nonEligibles}**`,
+        ...(c.retires ? [`🛡️ Clics non retenus (contrôle qualité) : **${c.retires}**`] : []),
         `💰 Montant : **${montant(c.eligibles)}**`,
       ];
       if (c.pays.length) lignes.push(`🌍 Pays éligibles : ${c.pays.join(', ')}`);
@@ -1494,6 +1859,9 @@ client.once('clientReady', async () => {
       .addStringOption((o) => o.setName('jour').setDescription('Par défaut : aujourd’hui')
         .addChoices({ name: 'Aujourd’hui (en cours)', value: 'today' }, { name: 'Hier (journée complète)', value: 'yesterday' }))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('radar')
+      .setDescription('Radar des faux clics : vrais / faux clics de chaque VA')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('sauvegarde')
       .setDescription('Télécharger toutes les données du bot (vidéos envoyées, liens des VA, parrainage…)')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -1552,6 +1920,15 @@ client.once('clientReady', async () => {
     try { await verifierPrimes(jourDecale(-1).ymd); } catch (e) { console.error('Parrainage :', e.message); }
   }, { timezone: cfg.fuseau });
 
+  // Radar des faux clics : rapport de la semaine le dimanche soir dans #bot-admin
+  if (cfg.shortioKey) {
+    const [hR2, mR2] = cfg.radarHeure.split(':');
+    cron.schedule(`${parseInt(mR2, 10)} ${parseInt(hR2, 10)} * * 0`, async () => {
+      try { await rapportRadarHebdo(); } catch (e) { console.error('Rapport du radar :', e.message); await log(`⚠️ Rapport du radar impossible : ${e.message}`); }
+    }, { timezone: cfg.fuseau });
+    console.log(`📡 Radar des faux clics : rapport le dimanche à ${cfg.radarHeure}${cfg.radarAvertirVA ? ', avertissement privé aux suspects ACTIVÉ' : ''}`);
+  }
+
   console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
   demarrerTelegram().catch((e) => console.error('Telegram :', e.message)); // tourne en continu, en parallèle
   programmerRappelsDePosts();
@@ -1588,6 +1965,21 @@ client.on('interactionCreate', async (interaction) => {
     // ===== Commandes admin =====
     if (interaction.isChatInputCommand()) {
       const nom = interaction.commandName;
+
+      if (nom === 'radar') {
+        if (!estAdmin(interaction.member)) {
+          return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (!cfg.shortioKey) return interaction.editReply('⚠️ Short.io n’est pas configuré (SHORTIO_API_KEY vide).');
+        try {
+          const { embed } = await rapportRadar('today');
+          return interaction.editReply({ embeds: [embed], components: [boutonsRadar('today')], allowedMentions: { parse: [] } });
+        } catch (e) {
+          console.error('Radar :', e.message);
+          return interaction.editReply(`❌ Radar indisponible : ${e.message}`);
+        }
+      }
 
       if (nom === 'sauvegarde' || nom === 'restaurer') {
         if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
@@ -1796,6 +2188,23 @@ client.on('interactionCreate', async (interaction) => {
       });
       await log(`👋 Nouveau salon d’accueil pour ${user} : ${salon}`);
       return interaction.editReply(`✅ Ton salon privé est prêt : ${salon}`);
+    }
+
+    // ===== Boutons du radar des faux clics (admins) : Aujourd'hui / 7 jours / 30 jours =====
+    if (interaction.customId.startsWith('radar:')) {
+      if (!estAdmin(interaction.member)) {
+        return interaction.reply({ content: '⛔ Réservé aux admins.', flags: MessageFlags.Ephemeral });
+      }
+      const choix = interaction.customId.split(':')[1];
+      if (!PERIODES_RADAR[choix]) return interaction.deferUpdate();
+      await interaction.deferUpdate();
+      try {
+        const { embed } = await rapportRadar(choix);
+        return interaction.editReply({ embeds: [embed], components: [boutonsRadar(choix)], allowedMentions: { parse: [] } });
+      } catch (e) {
+        console.error('Radar :', e.message);
+        return interaction.followUp({ content: `❌ Radar indisponible : ${e.message}`, flags: MessageFlags.Ephemeral });
+      }
     }
 
     // ===== Boutons « Consulter mes clics » : chiffres du VA, visibles par lui seul =====
