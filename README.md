@@ -125,6 +125,25 @@ Désormais, le bot se lance à chaque fois que tu allumes ton PC et que tu ouvre
 
 ---
 
+## ☁️ Héberger le bot sur Railway (au lieu du PC)
+
+Sur Railway, les fichiers du bot sont **effacés à chaque redéploiement**. Toutes ses données (vidéos déjà envoyées à chaque VA, liens Short.io des VA, parrainage, abonnés…) doivent donc être rangées sur un **Volume** (un petit disque qui reste).
+
+**Ajouter le Volume (une seule fois)**
+1. Dans ton projet Railway, fais **clic droit sur le service du bot** (ou le bouton **+ Create** en haut) → **Volume**, et choisis le service du bot.
+2. **Mount path** : tape **`/data`**, puis valide.
+3. Railway redéploie le bot. Rien d’autre à régler : le bot voit le Volume tout seul (variable `RAILWAY_VOLUME_MOUNT_PATH`).
+4. Dans les logs du bot (*Deployments → View logs*), tu dois lire **« 💾 Données gardées dans : /data »**. Sans Volume, le bot te prévient dans `#bot-admin`.
+
+**Transférer les données du PC vers Railway**
+- Sur le bot qui a les données, tape **`/sauvegarde`** : il t’envoie un fichier `.json` (visible par toi seule).
+- Sur Railway, tape **`/restaurer`** et joins ce fichier : le bot remplace ses données et redémarre tout seul (≈ 30 s).
+- `/sauvegarde` sert aussi de copie de secours : fais-en une de temps en temps.
+
+> ⚠️ Le bot ne doit tourner **qu’à un seul endroit** : si Railway est allumé, n’allume pas le bot sur le PC (sinon il répond en double).
+
+---
+
 ## Étape 5 — Installer les boutons dans Discord (2 min)
 
 1. Va dans `#commence-ici` et tape : **`/installer-accueil`** → Entrée
@@ -258,7 +277,8 @@ Au démarrage, le bot affiche `📁 Google Drive : N vidéo(s) du dossier à dis
 | Je ne veux plus qu'une vidéo soit donnée | Supprime son message dans `#videos-stock`. |
 | Le bilan semble remis à zéro | Le compteur du jour repart à zéro si le bot redémarre (PC redémarré, fenêtre fermée). |
 | Pas de rappel ni de bilan certains jours | Ton PC était éteint ou en veille à l’heure prévue : le bot ne rattrape pas les messages manqués. |
-| Le bot répond en double (2 rappels…) | Le bot tourne deux fois : ferme une des fenêtres noires (et supprime le projet Railway si tu en avais créé un). |
+| Le bot répond en double (2 rappels…) | Le bot tourne deux fois : ferme la fenêtre noire du bot sur le PC (ou arrête-le sur Railway). |
+| Sur Railway, un VA reçoit un nouveau lien ou des vidéos déjà eues | Le service n’a pas de Volume : ajoute-le (section « Railway »), puis `/restaurer` ta dernière sauvegarde. |
 
 ---
 

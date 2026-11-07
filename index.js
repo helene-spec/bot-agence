@@ -18,6 +18,15 @@ const { pipeline } = require('node:stream/promises');
 const { execFile } = require('node:child_process');
 const ffmpegPath = require('ffmpeg-static');
 
+// ---------- Où le bot garde ses données (vidéos déjà envoyées, liens des VA, parrainage…) ----------
+// Sur Railway, les fichiers du bot sont effacés à chaque redéploiement : il faut un « Volume ».
+// Railway donne alors son chemin dans RAILWAY_VOLUME_MOUNT_PATH, utilisé automatiquement.
+// Sur un PC, c'est le dossier « donnees » à côté de ce fichier.
+const DOSSIER_DONNEES = process.env.DOSSIER_DONNEES || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(__dirname, 'donnees');
+const SANS_VOLUME_SUR_RAILWAY = Boolean(process.env.RAILWAY_ENVIRONMENT_NAME || process.env.RAILWAY_PROJECT_ID) &&
+  !process.env.DOSSIER_DONNEES && !process.env.RAILWAY_VOLUME_MOUNT_PATH;
+let restaurationEnCours = false; // pendant /restaurer : plus aucune écriture, pour ne pas écraser les fichiers importés
+
 // ---------- Réglages (lus depuis les variables) ----------
 const cfg = {
   token: process.env.DISCORD_TOKEN,
@@ -162,7 +171,7 @@ async function videosDiscord() {
 // ---------- Historique des envois : qui a reçu quelle vidéo ----------
 // Sert à faire tourner le stock : chaque VA reçoit d'abord les vidéos qu'il n'a jamais eues,
 // en commençant par les moins données. cle de la vidéo -> { nb, vas: { idDiscord: date } }
-const FICHIER_ENVOIS = path.join(__dirname, 'donnees', 'videos-envoyees.json');
+const FICHIER_ENVOIS = path.join(DOSSIER_DONNEES, 'videos-envoyees.json');
 const envoisVideos = chargerJson(FICHIER_ENVOIS, {});
 
 function dejaRecue(video, idVA) {
@@ -198,7 +207,7 @@ async function annulerEnvoi(video, idVA) {
 // ---------- Dossier Google Drive (facultatif, via l'API officielle) ----------
 // Les vidéos du dossier mises de côté (illisibles) sont notées dans ce fichier pour ne plus être proposées.
 // (Les anciennes lignes « va » datent de quand une vidéo n'était donnée qu'une fois.)
-const FICHIER_DRIVE = path.join(__dirname, 'donnees', 'drive-distribuees.json');
+const FICHIER_DRIVE = path.join(DOSSIER_DONNEES, 'drive-distribuees.json');
 const driveDistribuees = chargerDriveDistribuees(); // id du fichier Drive -> { nom, va, date }
 
 function chargerDriveDistribuees() {
@@ -213,10 +222,7 @@ function chargerDriveDistribuees() {
 }
 
 async function sauverDriveDistribuees() {
-  await fs.promises.mkdir(path.dirname(FICHIER_DRIVE), { recursive: true });
-  const temporaire = FICHIER_DRIVE + '.tmp'; // écrit à côté puis remplace : jamais de fichier à moitié écrit
-  await fs.promises.writeFile(temporaire, JSON.stringify(driveDistribuees, null, 2));
-  await fs.promises.rename(temporaire, FICHIER_DRIVE);
+  await sauverJson(FICHIER_DRIVE, driveDistribuees);
 }
 
 const EXTENSIONS_VIDEO = /\.(mp4|mov|m4v|webm|mkv|avi|3gp|mpe?g|wmv)$/i;
@@ -312,7 +318,7 @@ async function videosDisponibles() {
 }
 
 // ---------- Lien Short.io personnel de chaque VA (un seul par VA, tous marchés confondus, toujours le même) ----------
-const FICHIER_LIENS = path.join(__dirname, 'donnees', 'liens-va.json');
+const FICHIER_LIENS = path.join(DOSSIER_DONNEES, 'liens-va.json');
 const liensVA = chargerLiensVA(); // "idDiscord:MARCHÉ" -> { lien, nom, date }
 
 function chargerLiensVA() {
@@ -326,10 +332,7 @@ function chargerLiensVA() {
 }
 
 async function sauverLiensVA() {
-  await fs.promises.mkdir(path.dirname(FICHIER_LIENS), { recursive: true });
-  const temporaire = FICHIER_LIENS + '.tmp';
-  await fs.promises.writeFile(temporaire, JSON.stringify(liensVA, null, 2));
-  await fs.promises.rename(temporaire, FICHIER_LIENS);
+  await sauverJson(FICHIER_LIENS, liensVA);
 }
 
 // Renvoie { lien, nouveau } : le lien déjà attribué au VA, sinon en crée un.
@@ -418,8 +421,8 @@ async function creerLienShortio(titre, prefixe = '', destination = cfg.lienDesti
 // Le bot Telegram (créé avec @BotFather) doit être administrateur du canal, avec le droit « Inviter des
 // utilisateurs via un lien ». Telegram lui signale chaque arrivée avec le lien d'invitation utilisé.
 // Les abonnés sont seulement comptés (rien n'est payé dessus).
-const FICHIER_TELEGRAM = path.join(__dirname, 'donnees', 'telegram.json');
-const FICHIER_ABONNES = path.join(__dirname, 'donnees', 'abonnes.json');
+const FICHIER_TELEGRAM = path.join(DOSSIER_DONNEES, 'telegram.json');
+const FICHIER_ABONNES = path.join(DOSSIER_DONNEES, 'abonnes.json');
 const etatTelegram = chargerJson(FICHIER_TELEGRAM, { offset: 0, canalId: null, canalNom: null, demandes: {} });
 const abonnes = chargerJson(FICHIER_ABONNES, {}); // "idDiscord:MARCHÉ" -> { idTelegram: { arrivee, depart } }
 
@@ -450,7 +453,7 @@ function fusionnerLiensEnDouble() {
     fs.writeFileSync(fichier + '.tmp', JSON.stringify(donnees, null, 2));
     fs.renameSync(fichier + '.tmp', fichier);
   };
-  const fichierRetires = path.join(__dirname, 'donnees', 'liens-va-retires.json');
+  const fichierRetires = path.join(DOSSIER_DONNEES, 'liens-va-retires.json');
   const dejaRetires = fs.existsSync(fichierRetires) ? JSON.parse(fs.readFileSync(fichierRetires, 'utf8')) : [];
   ecrire(fichierRetires, [...dejaRetires, ...retires]);
   ecrire(FICHIER_LIENS, liensVA);
@@ -469,10 +472,43 @@ function chargerJson(fichier, defaut) {
 }
 
 async function sauverJson(fichier, donnees) {
+  if (restaurationEnCours) return;
   await fs.promises.mkdir(path.dirname(fichier), { recursive: true });
   const temporaire = fichier + '.tmp'; // écrit à côté puis remplace : jamais de fichier à moitié écrit
   await fs.promises.writeFile(temporaire, JSON.stringify(donnees, null, 2));
   await fs.promises.rename(temporaire, fichier);
+}
+
+// ---------- Sauvegarde / restauration de toutes les données (commandes /sauvegarde et /restaurer) ----------
+// Un seul fichier .json qui contient tous les fichiers du dossier de données.
+const NOM_FICHIER_DONNEES = /^[\w-][\w.-]*\.json$/;
+
+function sauvegardeComplete() {
+  const fichiers = {};
+  for (const nom of fs.existsSync(DOSSIER_DONNEES) ? fs.readdirSync(DOSSIER_DONNEES) : []) {
+    if (!NOM_FICHIER_DONNEES.test(nom)) continue;
+    fichiers[nom] = JSON.parse(fs.readFileSync(path.join(DOSSIER_DONNEES, nom), 'utf8'));
+  }
+  return { bot: 'bot-agence', version: 1, date: new Date().toISOString(), fichiers };
+}
+
+// Vérifie le fichier de sauvegarde, puis écrit chaque fichier. Renvoie la liste des fichiers restaurés.
+async function restaurerSauvegarde(sauvegarde) {
+  const fichiers = sauvegarde?.bot === 'bot-agence' && sauvegarde.fichiers;
+  if (!fichiers || typeof fichiers !== 'object') throw new Error('ce n’est pas une sauvegarde du bot');
+  const noms = Object.keys(fichiers);
+  if (!noms.length) throw new Error('la sauvegarde est vide');
+  const invalide = noms.find((n) => !NOM_FICHIER_DONNEES.test(n) || typeof fichiers[n] !== 'object' || fichiers[n] === null);
+  if (invalide) throw new Error(`élément invalide dans la sauvegarde : ${invalide}`);
+  restaurationEnCours = true; // bloque les sauvegardes automatiques jusqu'au redémarrage
+  await new Promise((r) => setTimeout(r, 1000)); // laisse finir une écriture déjà commencée
+  fs.mkdirSync(DOSSIER_DONNEES, { recursive: true });
+  for (const nom of noms) {
+    const fichier = path.join(DOSSIER_DONNEES, nom);
+    fs.writeFileSync(fichier + '.tmp', JSON.stringify(fichiers[nom], null, 2));
+    fs.renameSync(fichier + '.tmp', fichier);
+  }
+  return noms;
 }
 
 function canalTelegram() {
@@ -897,7 +933,7 @@ function bilanAbonnes(jour) {
 // le serveur, le bot regarde quel lien a servi et note le parrain. Le parrain gagne une prime unique de
 // PARRAINAGE_PRIME $ quand son filleul atteint PARRAINAGE_SEUIL clics éligibles (date notée dans « prime »).
 // La prime est payée par l'agence : le filleul ne perd rien. Visible par le parrain et les admins seulement.
-const FICHIER_PARRAINAGE = path.join(__dirname, 'donnees', 'parrainage.json');
+const FICHIER_PARRAINAGE = path.join(DOSSIER_DONNEES, 'parrainage.json');
 const parrainage = chargerJson(FICHIER_PARRAINAGE, { invitations: {}, filleuls: {} });
 // invitations : code -> idParrain ; filleuls : idFilleul -> { parrain, nom, nomParrain, date, manuel?, prime? }
 const usagesInvitations = new Map(); // code -> nombre d'utilisations (pour savoir quel lien vient de servir)
@@ -1374,7 +1410,7 @@ function programmerRappelsDePosts() {
 
 // ---------- Liens de posts envoyés par les VA dans leur salon (✅ + bilan) ----------
 // Un lien envoyé par un VA dans SON salon d'accueil = un post. Le bot met ✅ et le note par jour.
-const FICHIER_POSTS = path.join(__dirname, 'donnees', 'posts.json');
+const FICHIER_POSTS = path.join(DOSSIER_DONNEES, 'posts.json');
 const postsParJour = chargerJson(FICHIER_POSTS, {}); // "jj/mm/aaaa" -> { idDiscord: [liens] }
 let ecriturePosts = Promise.resolve();
 
@@ -1458,9 +1494,21 @@ client.once('clientReady', async () => {
       .addStringOption((o) => o.setName('jour').setDescription('Par défaut : aujourd’hui')
         .addChoices({ name: 'Aujourd’hui (en cours)', value: 'today' }, { name: 'Hier (journée complète)', value: 'yesterday' }))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('sauvegarde')
+      .setDescription('Télécharger toutes les données du bot (vidéos envoyées, liens des VA, parrainage…)')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('restaurer')
+      .setDescription('Remplacer les données du bot par une sauvegarde (le bot redémarre ensuite)')
+      .addAttachmentOption((o) => o.setName('fichier').setDescription('Le fichier .json obtenu avec /sauvegarde').setRequired(true))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
   ].map((c) => c.toJSON());
   await guild.commands.set(commandes);
   console.log('✅ Commandes installées');
+  console.log(`💾 Données gardées dans : ${DOSSIER_DONNEES}`);
+  if (SANS_VOLUME_SUR_RAILWAY) {
+    await log('⚠️ **Le bot tourne sur Railway sans Volume** : ses données (vidéos déjà envoyées, liens des VA, parrainage…) ' +
+      'seront **effacées au prochain redéploiement**. Ajoute un Volume au service (voir le README, section « Railway »).');
+  }
   if (doublonsRetires.length) {
     await log('🔗 **Un seul lien tracking par VA désormais.** Les liens en double ont été retirés du bot (le plus ancien est gardé) :\n' +
       doublonsRetires.map((d) => `• ${d.nom} : ~~${d.lien}~~ → garde **${d.remplacePar}**`).join('\n') +
@@ -1540,6 +1588,42 @@ client.on('interactionCreate', async (interaction) => {
     // ===== Commandes admin =====
     if (interaction.isChatInputCommand()) {
       const nom = interaction.commandName;
+
+      if (nom === 'sauvegarde' || nom === 'restaurer') {
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+          return interaction.reply({ content: '⛔ Réservé aux admins.', flags: MessageFlags.Ephemeral });
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (nom === 'sauvegarde') {
+          const sauvegarde = sauvegardeComplete();
+          const nb = Object.keys(sauvegarde.fichiers).length;
+          return interaction.editReply({
+            content: `💾 Sauvegarde de **${nb} fichier(s)** de données. Garde ce fichier : pour le remettre, tape \`/restaurer\` et joins-le.`,
+            files: [{ attachment: Buffer.from(JSON.stringify(sauvegarde, null, 2)), name: `sauvegarde-bot-${ymd(Date.now())}.json` }],
+          });
+        }
+        const piece = interaction.options.getAttachment('fichier');
+        if (!piece.name.toLowerCase().endsWith('.json') || piece.size > 20 * 1024 * 1024) {
+          return interaction.editReply('❌ Joins le fichier **.json** obtenu avec `/sauvegarde`.');
+        }
+        let noms;
+        try {
+          const reponse = await fetch(piece.url);
+          if (!reponse.ok) throw new Error(`téléchargement impossible (${reponse.status})`);
+          noms = await restaurerSauvegarde(JSON.parse(await reponse.text()));
+        } catch (e) {
+          if (restaurationEnCours) { // une partie a pu être écrite : on redémarre quand même pour repartir d'un état propre
+            await interaction.editReply(`❌ Restauration interrompue (${e.message}). Le bot redémarre, refais \`/restaurer\`.`);
+            setTimeout(() => process.exit(1), 1500);
+            return;
+          }
+          return interaction.editReply(`❌ Fichier refusé : ${e.message}.`);
+        }
+        await interaction.editReply(`✅ **${noms.length} fichier(s)** restauré(s) : ${noms.join(', ')}.\n🔄 Le bot redémarre pour les charger (environ 30 secondes).`);
+        await log(`💾 ${interaction.user} a restauré une sauvegarde (${noms.length} fichier(s)). Redémarrage du bot.`).catch(() => {});
+        setTimeout(() => process.exit(1), 1500); // code 1 : Railway (et le lanceur du PC) relancent le bot
+        return;
+      }
 
       if (nom === 'installer-accueil') {
         const bouton = new ButtonBuilder().setCustomId('accueil_start').setLabel('Je commence').setEmoji('👋').setStyle(ButtonStyle.Primary);
