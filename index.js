@@ -34,6 +34,7 @@ const cfg = {
   guildId: process.env.GUILD_ID,
   adminRoleId: process.env.ADMIN_ROLE_ID,
   vaRoleId: process.env.VA_ROLE_ID,
+  roleVaAuto: !/^(non|false|0|off)$/i.test((process.env.ROLE_VA_AUTO || '').trim()), // rôle VA donné à chaque nouveau membre
   stockChannelId: process.env.STOCK_CHANNEL_ID,
   postingChannelId: process.env.POSTING_CHANNEL_ID,
   logChannelId: process.env.LOG_CHANNEL_ID,
@@ -1955,7 +1956,26 @@ client.once('clientReady', async () => {
 });
 
 // ---------- Parrainage : arrivées sur le serveur ----------
-client.on('guildMemberAdd', (member) => { nouveauMembre(member).catch((e) => console.error('Parrainage :', e.message)); });
+// Rôle VA donné automatiquement à chaque nouveau membre (désactivable : ROLE_VA_AUTO=non)
+let avisRoleVA = false; // le problème de permission n'est signalé qu'une fois
+async function donnerRoleVA(member) {
+  if (!cfg.roleVaAuto || member.user.bot || member.guild.id !== cfg.guildId || member.roles.cache.has(cfg.vaRoleId)) return;
+  try {
+    await member.roles.add(cfg.vaRoleId, 'Nouveau membre : rôle VA automatique');
+    console.log(`🎭 Rôle VA donné à ${member.user.tag}`);
+  } catch (e) {
+    console.error('Rôle VA automatique :', e.message);
+    if (avisRoleVA) return;
+    avisRoleVA = true;
+    await log(`⚠️ Je n’ai pas pu donner le rôle VA à ${member} (${e.message}).\n` +
+      '➡️ *Paramètres du serveur → Rôles* : donne au rôle du bot la permission **Gérer les rôles**, puis **glisse le rôle du bot au-dessus du rôle VA** dans la liste.');
+  }
+}
+
+client.on('guildMemberAdd', (member) => {
+  donnerRoleVA(member).catch((e) => console.error('Rôle VA automatique :', e.message));
+  nouveauMembre(member).catch((e) => console.error('Parrainage :', e.message));
+});
 client.on('inviteCreate', (inv) => { usagesInvitations.set(inv.code, inv.uses || 0); });
 client.on('inviteDelete', (inv) => { usagesInvitations.delete(inv.code); });
 
