@@ -231,13 +231,10 @@ Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short
 
 ---
 
-## 🎭 Rôle VA automatique
-Chaque personne qui rejoint le serveur reçoit **tout de suite le rôle VA** (les bots exceptés). Le rôle est aussi donné quand quelqu’un clique sur **« Je commence »** dans `#commence-ici` : pratique pour les membres déjà sur le serveur qui ne l’ont pas encore.
+## 🎭 Rôle VA au clic sur « Je commence »
+Quand quelqu’un clique sur **« Je commence »** dans `#commence-ici`, il reçoit **le rôle VA** en même temps que son salon privé (même s’il avait déjà son salon). Rejoindre le serveur seul ne donne pas le rôle.
 
 **Mise en place (une seule fois)** : *Paramètres du serveur → Rôles* → rôle du bot → active **Gérer les rôles** → *Enregistrer*. Puis, dans la liste des rôles, **glisse le rôle du bot au-dessus du rôle VA** (un bot ne peut donner que les rôles placés sous le sien). En cas de souci, le bot te prévient dans `#bot-admin`.
-
-Pour ne plus le donner à l’arrivée : variable `ROLE_VA_AUTO=non` (sur Railway : onglet **Variables**). Le bouton « Je commence » le donne toujours.
-
 ## 🕶️ Écrire au nom de « Owner » (`/owner`)
 Pour écrire sans que ton nom ni ta photo n’apparaissent : tape **`/owner`** dans le salon voulu, remplis **message** (et/ou joins un **fichier**), puis Entrée. Le message apparaît au nom de **Owner**, avec le logo du serveur. Personne ne voit que c’est toi qui as tapé la commande (la confirmation n’est visible que par toi).
 - Pour aller à la ligne, écris `\n` dans ton message (ex. `Bonjour !\nVoici la suite`).

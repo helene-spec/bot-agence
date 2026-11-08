@@ -34,7 +34,6 @@ const cfg = {
   guildId: process.env.GUILD_ID,
   adminRoleId: process.env.ADMIN_ROLE_ID,
   vaRoleId: process.env.VA_ROLE_ID,
-  roleVaAuto: !/^(non|false|0|off)$/i.test((process.env.ROLE_VA_AUTO || '').trim()), // rôle VA donné à chaque nouveau membre
   ownerNom: (process.env.OWNER_NOM || 'Owner').trim().slice(0, 80) || 'Owner', // nom affiché par /owner
   ownerAvatar: (process.env.OWNER_AVATAR || '').trim() || null,                 // photo de /owner (vide = logo du serveur)
   stockChannelId: process.env.STOCK_CHANNEL_ID,
@@ -1995,10 +1994,10 @@ async function envoyerCommeOwner(salon, texte, fichier) {
   }
 }
 
-// Rôle VA donné à chaque nouveau membre (désactivable : ROLE_VA_AUTO=non) et à chaque clic sur « Je commence ».
+// Rôle VA donné quand un membre clique sur « Je commence » (création de son salon d'accueil).
 // Renvoie true si le rôle vient d'être donné.
 let avisRoleVA = false; // le problème de permission n'est signalé qu'une fois
-async function donnerRoleVA(member, raison = 'Nouveau membre : rôle VA automatique') {
+async function donnerRoleVA(member, raison = 'Clic sur « Je commence » : rôle VA') {
   if (member.user.bot || member.guild.id !== cfg.guildId || member.roles.cache.has(cfg.vaRoleId)) return false;
   try {
     await member.roles.add(cfg.vaRoleId, raison);
@@ -2015,7 +2014,6 @@ async function donnerRoleVA(member, raison = 'Nouveau membre : rôle VA automati
 }
 
 client.on('guildMemberAdd', (member) => {
-  if (cfg.roleVaAuto) donnerRoleVA(member).catch((e) => console.error('Rôle VA automatique :', e.message));
   nouveauMembre(member).catch((e) => console.error('Parrainage :', e.message));
 });
 client.on('inviteCreate', (inv) => { usagesInvitations.set(inv.code, inv.uses || 0); });
