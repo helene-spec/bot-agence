@@ -232,11 +232,11 @@ Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short
 ---
 
 ## 🎭 Rôle VA automatique
-Chaque personne qui rejoint le serveur reçoit **tout de suite le rôle VA** (les bots exceptés).
+Chaque personne qui rejoint le serveur reçoit **tout de suite le rôle VA** (les bots exceptés). Le rôle est aussi donné quand quelqu’un clique sur **« Je commence »** dans `#commence-ici` : pratique pour les membres déjà sur le serveur qui ne l’ont pas encore.
 
 **Mise en place (une seule fois)** : *Paramètres du serveur → Rôles* → rôle du bot → active **Gérer les rôles** → *Enregistrer*. Puis, dans la liste des rôles, **glisse le rôle du bot au-dessus du rôle VA** (un bot ne peut donner que les rôles placés sous le sien). En cas de souci, le bot te prévient dans `#bot-admin`.
 
-Pour arrêter : variable `ROLE_VA_AUTO=non` (sur Railway : onglet **Variables**).
+Pour ne plus le donner à l’arrivée : variable `ROLE_VA_AUTO=non` (sur Railway : onglet **Variables**). Le bouton « Je commence » le donne toujours.
 
 ## 📡 Radar des faux clics
 Le bot vérifie chaque clic sur le lien d’un VA et **ne paie que les vrais** (0,04 $ par vrai clic éligible).

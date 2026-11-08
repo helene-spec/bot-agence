@@ -1956,24 +1956,27 @@ client.once('clientReady', async () => {
 });
 
 // ---------- Parrainage : arrivées sur le serveur ----------
-// Rôle VA donné automatiquement à chaque nouveau membre (désactivable : ROLE_VA_AUTO=non)
+// Rôle VA donné à chaque nouveau membre (désactivable : ROLE_VA_AUTO=non) et à chaque clic sur « Je commence ».
+// Renvoie true si le rôle vient d'être donné.
 let avisRoleVA = false; // le problème de permission n'est signalé qu'une fois
-async function donnerRoleVA(member) {
-  if (!cfg.roleVaAuto || member.user.bot || member.guild.id !== cfg.guildId || member.roles.cache.has(cfg.vaRoleId)) return;
+async function donnerRoleVA(member, raison = 'Nouveau membre : rôle VA automatique') {
+  if (member.user.bot || member.guild.id !== cfg.guildId || member.roles.cache.has(cfg.vaRoleId)) return false;
   try {
-    await member.roles.add(cfg.vaRoleId, 'Nouveau membre : rôle VA automatique');
+    await member.roles.add(cfg.vaRoleId, raison);
     console.log(`🎭 Rôle VA donné à ${member.user.tag}`);
+    return true;
   } catch (e) {
     console.error('Rôle VA automatique :', e.message);
-    if (avisRoleVA) return;
+    if (avisRoleVA) return false;
     avisRoleVA = true;
     await log(`⚠️ Je n’ai pas pu donner le rôle VA à ${member} (${e.message}).\n` +
       '➡️ *Paramètres du serveur → Rôles* : donne au rôle du bot la permission **Gérer les rôles**, puis **glisse le rôle du bot au-dessus du rôle VA** dans la liste.');
+    return false;
   }
 }
 
 client.on('guildMemberAdd', (member) => {
-  donnerRoleVA(member).catch((e) => console.error('Rôle VA automatique :', e.message));
+  if (cfg.roleVaAuto) donnerRoleVA(member).catch((e) => console.error('Rôle VA automatique :', e.message));
   nouveauMembre(member).catch((e) => console.error('Parrainage :', e.message));
 });
 client.on('inviteCreate', (inv) => { usagesInvitations.set(inv.code, inv.uses || 0); });
@@ -2178,10 +2181,14 @@ client.on('interactionCreate', async (interaction) => {
       const guild = interaction.guild;
       const user = interaction.user;
 
+      // Rôle VA donné dès le clic (même pour quelqu'un qui a déjà son salon)
+      const roleDonne = await donnerRoleVA(interaction.member, 'Clic sur « Je commence » : rôle VA');
+      const texteRole = roleDonne ? '\n🎭 Tu as maintenant le rôle **VA**.' : '';
+
       // On redemande la liste à Discord : un salon supprimé ne doit plus compter
       const salons = await guild.channels.fetch();
       const existant = salons.find((c) => c?.topic === `accueil:${user.id}`);
-      if (existant) return interaction.editReply(`Tu as déjà ton salon : ${existant}`);
+      if (existant) return interaction.editReply(`Tu as déjà ton salon : ${existant}${texteRole}`);
 
       // Catégorie Accueil : si elle a été supprimée ou si l'identifiant est faux, on crée le salon sans catégorie
       let parent;
@@ -2207,7 +2214,7 @@ client.on('interactionCreate', async (interaction) => {
         allowedMentions: { users: [user.id], roles: [cfg.adminRoleId] },
       });
       await log(`👋 Nouveau salon d’accueil pour ${user} : ${salon}`);
-      return interaction.editReply(`✅ Ton salon privé est prêt : ${salon}`);
+      return interaction.editReply(`✅ Ton salon privé est prêt : ${salon}${texteRole}`);
     }
 
     // ===== Boutons du radar des faux clics (admins) : Aujourd'hui / 7 jours / 30 jours =====
