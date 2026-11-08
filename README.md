@@ -238,6 +238,13 @@ Chaque personne qui rejoint le serveur reçoit **tout de suite le rôle VA** (le
 
 Pour ne plus le donner à l’arrivée : variable `ROLE_VA_AUTO=non` (sur Railway : onglet **Variables**). Le bouton « Je commence » le donne toujours.
 
+## 🕶️ Écrire au nom de « Owner » (`/owner`)
+Pour écrire sans que ton nom ni ta photo n’apparaissent : tape **`/owner`** dans le salon voulu, remplis **message** (et/ou joins un **fichier**), puis Entrée. Le message apparaît au nom de **Owner**, avec le logo du serveur. Personne ne voit que c’est toi qui as tapé la commande (la confirmation n’est visible que par toi).
+- Pour aller à la ligne, écris `\n` dans ton message (ex. `Bonjour !\nVoici la suite`).
+- Mise en place (une seule fois) : *Paramètres du serveur → Rôles* → rôle du bot → active **Gérer les webhooks**.
+- Le message porte la petite étiquette **APP** (comme les messages du bot). Si tu écris normalement, sans `/owner`, ton nom et ta photo apparaissent comme d’habitude.
+- Changer le nom ou la photo : variables `OWNER_NOM` (ex. `Direction`) et `OWNER_AVATAR` (lien direct vers une image `.png`/`.jpg`). Vide = logo du serveur.
+
 ## 📡 Radar des faux clics
 Le bot vérifie chaque clic sur le lien d’un VA et **ne paie que les vrais** (0,04 $ par vrai clic éligible).
 

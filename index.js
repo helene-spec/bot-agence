@@ -35,6 +35,8 @@ const cfg = {
   adminRoleId: process.env.ADMIN_ROLE_ID,
   vaRoleId: process.env.VA_ROLE_ID,
   roleVaAuto: !/^(non|false|0|off)$/i.test((process.env.ROLE_VA_AUTO || '').trim()), // rôle VA donné à chaque nouveau membre
+  ownerNom: (process.env.OWNER_NOM || 'Owner').trim().slice(0, 80) || 'Owner', // nom affiché par /owner
+  ownerAvatar: (process.env.OWNER_AVATAR || '').trim() || null,                 // photo de /owner (vide = logo du serveur)
   stockChannelId: process.env.STOCK_CHANNEL_ID,
   postingChannelId: process.env.POSTING_CHANNEL_ID,
   logChannelId: process.env.LOG_CHANNEL_ID,
@@ -1860,6 +1862,11 @@ client.once('clientReady', async () => {
       .addStringOption((o) => o.setName('jour').setDescription('Par défaut : aujourd’hui')
         .addChoices({ name: 'Aujourd’hui (en cours)', value: 'today' }, { name: 'Hier (journée complète)', value: 'yesterday' }))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('owner')
+      .setDescription('Écrire dans ce salon au nom de « Owner », sans ton nom ni ta photo')
+      .addStringOption((o) => o.setName('message').setDescription('Ton message (écris \\n pour aller à la ligne)').setMaxLength(2000))
+      .addAttachmentOption((o) => o.setName('fichier').setDescription('Image, vidéo ou fichier à joindre (facultatif)'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('radar')
       .setDescription('Radar des faux clics : vrais / faux clics de chaque VA')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -1956,6 +1963,38 @@ client.once('clientReady', async () => {
 });
 
 // ---------- Parrainage : arrivées sur le serveur ----------
+// ---------- /owner : un admin écrit au nom de « Owner » (ni son nom ni sa photo) ----------
+// Le bot envoie le message par un « webhook » du salon, avec le nom OWNER_NOM et la photo OWNER_AVATAR
+// (ou le logo du serveur). Il faut au bot la permission « Gérer les webhooks ».
+const webhooksOwner = new Map(); // id du salon -> webhook du bot
+async function webhookOwner(salon) {
+  if (webhooksOwner.has(salon.id)) return webhooksOwner.get(salon.id);
+  const existants = await salon.fetchWebhooks();
+  const wh = existants.find((w) => w.owner?.id === client.user.id && w.name === 'Owner (bot)')
+    || await salon.createWebhook({ name: 'Owner (bot)', reason: 'Commande /owner' });
+  webhooksOwner.set(salon.id, wh);
+  return wh;
+}
+async function envoyerCommeOwner(salon, texte, fichier) {
+  const fil = salon.isThread?.() ? salon : null; // dans un fil, le webhook appartient au salon parent
+  const wh = await webhookOwner(fil ? salon.parent : salon);
+  const envoi = {
+    content: texte || undefined,
+    username: cfg.ownerNom,
+    avatarURL: cfg.ownerAvatar || salon.guild.iconURL({ size: 256 }) || undefined,
+    files: fichier ? [{ attachment: fichier.url, name: fichier.name }] : [],
+    allowedMentions: { parse: ['users', 'roles', 'everyone'] },
+    ...(fil && { threadId: fil.id }),
+  };
+  try {
+    await wh.send(envoi);
+  } catch (e) {
+    if (e.code !== 10015) throw e; // 10015 : webhook supprimé entre-temps → on en recrée un
+    webhooksOwner.delete(wh.channelId);
+    await (await webhookOwner(fil ? salon.parent : salon)).send(envoi);
+  }
+}
+
 // Rôle VA donné à chaque nouveau membre (désactivable : ROLE_VA_AUTO=non) et à chaque clic sur « Je commence ».
 // Renvoie true si le rôle vient d'être donné.
 let avisRoleVA = false; // le problème de permission n'est signalé qu'une fois
@@ -1988,6 +2027,27 @@ client.on('interactionCreate', async (interaction) => {
     // ===== Commandes admin =====
     if (interaction.isChatInputCommand()) {
       const nom = interaction.commandName;
+
+      if (nom === 'owner') {
+        if (!estAdmin(interaction.member)) {
+          return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
+        }
+        const texte = (interaction.options.getString('message') || '').replace(/\\n/g, '\n').trim();
+        const fichier = interaction.options.getAttachment('fichier');
+        if (!texte && !fichier) {
+          return interaction.reply({ content: '✏️ Écris un **message** ou joins un **fichier**.', flags: MessageFlags.Ephemeral });
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral }); // invisible pour les autres
+        try {
+          await envoyerCommeOwner(interaction.channel, texte, fichier);
+          return interaction.editReply(`✅ Envoyé au nom de **${cfg.ownerNom}**.`);
+        } catch (e) {
+          console.error('/owner :', e.message);
+          return interaction.editReply(e.code === 50013
+            ? '❌ Il manque une permission au bot : *Paramètres du serveur → Rôles* → rôle du bot → active **Gérer les webhooks**.'
+            : `❌ Envoi impossible : ${e.message}`);
+        }
+      }
 
       if (nom === 'radar') {
         if (!estAdmin(interaction.member)) {
