@@ -1680,10 +1680,26 @@ function dateDuJour() {
   return new Date().toLocaleDateString('fr-FR', { timeZone: cfg.fuseau });
 }
 
+// ---------- Liste des membres ----------
+// Discord limite fortement le téléchargement complet des membres (opcode 8 « rate limited »).
+// Grâce à l'intent GuildMembers, le cache reste à jour tout seul : on ne recharge qu'au plus toutes les 10 min,
+// et si Discord refuse, on se contente du cache au lieu de planter.
+const dernierChargementMembres = new Map();
+async function chargerMembres(guild) {
+  const dernier = dernierChargementMembres.get(guild.id) || 0;
+  if (Date.now() - dernier < 10 * 60 * 1000) return;
+  try {
+    await guild.members.fetch();
+    dernierChargementMembres.set(guild.id, Date.now());
+  } catch (e) {
+    console.warn(`⚠️ Liste des membres non rechargée (${e.message}) : utilisation du cache.`);
+  }
+}
+
 // ---------- Bilan quotidien ----------
 async function envoyerBilan(remiseAZero) {
   const guild = await client.guilds.fetch(cfg.guildId);
-  await guild.members.fetch();
+  await chargerMembres(guild);
   const roleVA = await guild.roles.fetch(cfg.vaRoleId);
   const lignes = [];
   const sansVideo = [];
@@ -1733,7 +1749,7 @@ function heurePlus(hhmm, minutes) {
 // Salons d'accueil (sujet « accueil:<id> ») dont le membre est encore là et a le rôle VA
 async function salonsDesVA() {
   const guild = await client.guilds.fetch(cfg.guildId);
-  const [salons] = await Promise.all([guild.channels.fetch(), guild.members.fetch()]);
+  const [salons] = await Promise.all([guild.channels.fetch(), chargerMembres(guild)]);
   const resultat = [];
   for (const salon of salons.values()) {
     const id = salon?.topic?.startsWith('accueil:') && salon.topic.slice('accueil:'.length);
