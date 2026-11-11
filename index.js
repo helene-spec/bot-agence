@@ -1994,10 +1994,10 @@ async function envoyerCommeOwner(salon, texte, fichier) {
   }
 }
 
-// Rôle VA donné quand un membre clique sur « Je commence » (création de son salon d'accueil).
+// Rôle VA donné quand un membre clique sur « Je suis prêt, créer mon salon » (création de son salon d'accueil).
 // Renvoie true si le rôle vient d'être donné.
 let avisRoleVA = false; // le problème de permission n'est signalé qu'une fois
-async function donnerRoleVA(member, raison = 'Clic sur « Je commence » : rôle VA') {
+async function donnerRoleVA(member, raison = 'Clic sur « Je suis prêt, créer mon salon » : rôle VA') {
   if (member.user.bot || member.guild.id !== cfg.guildId || member.roles.cache.has(cfg.vaRoleId)) return false;
   try {
     await member.roles.add(cfg.vaRoleId, raison);
@@ -2099,12 +2099,30 @@ client.on('interactionCreate', async (interaction) => {
       }
 
       if (nom === 'installer-accueil') {
-        const bouton = new ButtonBuilder().setCustomId('accueil_start').setLabel('Je commence').setEmoji('👋').setStyle(ButtonStyle.Primary);
-        await interaction.channel.send({
-          embeds: [new EmbedBuilder().setColor(0x5865f2).setTitle('Bienvenue dans l’agence 👋')
-            .setDescription('Clique sur le bouton ci-dessous : un **salon privé** va être créé rien que pour toi, où un admin t’expliquera la suite.')],
+        // Retrouve un salon par son nom (sans tenir compte des accents, emojis ou tirets) → mention cliquable
+        const simplifier = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const mentionSalon = (nomSalon) => {
+          const cible = simplifier(nomSalon);
+          const salon = interaction.guild.channels.cache.find((c) => c.type === ChannelType.GuildText && simplifier(c.name) === cible)
+            || interaction.guild.channels.cache.find((c) => c.type === ChannelType.GuildText && simplifier(c.name).includes(cible));
+          return salon ? `<#${salon.id}>` : `#${nomSalon}`;
+        };
+        const bouton = new ButtonBuilder().setCustomId('accueil_start').setLabel('Je suis prêt, créer mon salon').setEmoji('🚀').setStyle(ButtonStyle.Success);
+        const message = await interaction.channel.send({
+          content:
+            '👋 **BIENVENUE DANS L’AGENCE !**\n\n' +
+            'Tu viens d’arriver sur le serveur, on est ravis de t’accueillir 🎉\n\n' +
+            '📌 **Avant de commencer :**\n' +
+            '1️⃣ Fais le tour des salons pour te repérer\n' +
+            `2️⃣ Lis bien ${mentionSalon('comment-ça-marche')} et ${mentionSalon('rémunération')}\n` +
+            '3️⃣ Si tout te convient et que tu es prêt à travailler, clique sur le bouton ci-dessous\n\n' +
+            '🔒 **Et ensuite ?**\n' +
+            'Un **salon privé à ton nom** est créé automatiquement. Un manager t’y accueille : il te présente le travail, te donne ton lien de suivi et répond à toutes tes questions. Seuls toi et l’équipe y avez accès.\n\n' +
+            '⚠️ Ne clique que si tu es vraiment prêt à commencer. Un seul salon par personne.\n\n' +
+            '👇 **Prêt à travailler ?**',
           components: [new ActionRowBuilder().addComponents(bouton)],
         });
+        await message.react('❤️').catch(() => {});
         return interaction.reply({ content: '✅ Message d’accueil installé.', flags: MessageFlags.Ephemeral });
       }
 
@@ -2240,7 +2258,7 @@ client.on('interactionCreate', async (interaction) => {
       const user = interaction.user;
 
       // Rôle VA donné dès le clic (même pour quelqu'un qui a déjà son salon)
-      const roleDonne = await donnerRoleVA(interaction.member, 'Clic sur « Je commence » : rôle VA');
+      const roleDonne = await donnerRoleVA(interaction.member, 'Clic sur « Je suis prêt, créer mon salon » : rôle VA');
       const texteRole = roleDonne ? '\n🎭 Tu as maintenant le rôle **VA**.' : '';
 
       // On redemande la liste à Discord : un salon supprimé ne doit plus compter

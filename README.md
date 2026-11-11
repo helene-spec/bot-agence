@@ -6,7 +6,7 @@ Ce guide te prend par la main, étape par étape. Compte **environ 1 heure** la 
 
 | Fonction | Comment ça marche |
 |---|---|
-| 👋 **Accueil** | Un nouvel arrivant clique sur « Je commence » → un salon privé est créé pour lui, visible uniquement par lui et les admins. |
+| 👋 **Accueil** | Un nouvel arrivant clique sur « Je suis prêt, créer mon salon » → un salon privé est créé pour lui, visible uniquement par lui et les admins. |
 | 🎬 **Distribution des vidéos** | Tu déposes tes vidéos (fichier ou lien) dans un salon caché `videos-stock`. Un VA clique sur « Je veux poster » → il reçoit une vidéo nettoyée. **Les vidéos restent dans le stock** : chaque VA reçoit d'abord celles qu'il n'a jamais eues (les moins données en premier). Le ✅ du bot indique qu'une vidéo a déjà été donnée au moins une fois. |
 | 🧼 **Nettoyage des vidéos** | Avant l'envoi, le bot efface les métadonnées (date, appareil, GPS…), rend chaque copie unique (variations invisibles) et l'envoie en pièce jointe (moins de 10 Mo). |
 | 🔗 **Liens Short.io** (facultatif) | Chaque VA reçoit **un seul** lien de suivi personnel (le même pour tous les marchés), toujours le même, à mettre en bio. |
@@ -231,8 +231,8 @@ Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short
 
 ---
 
-## 🎭 Rôle VA au clic sur « Je commence »
-Quand quelqu’un clique sur **« Je commence »** dans `#commence-ici`, il reçoit **le rôle VA** en même temps que son salon privé (même s’il avait déjà son salon). Rejoindre le serveur seul ne donne pas le rôle.
+## 🎭 Rôle VA au clic sur « Je suis prêt, créer mon salon »
+Quand quelqu’un clique sur **« Je suis prêt, créer mon salon »** dans `#commence-ici`, il reçoit **le rôle VA** en même temps que son salon privé (même s’il avait déjà son salon). Rejoindre le serveur seul ne donne pas le rôle.
 
 **Mise en place (une seule fois)** : *Paramètres du serveur → Rôles* → rôle du bot → active **Gérer les rôles** → *Enregistrer*. Puis, dans la liste des rôles, **glisse le rôle du bot au-dessus du rôle VA** (un bot ne peut donner que les rôles placés sous le sien). En cas de souci, le bot te prévient dans `#bot-admin`.
 ## 🕶️ Écrire au nom de « Owner » (`/owner`)
