@@ -1553,21 +1553,16 @@ async function reclamerBonus(member) {
 
 // ---------- Nettoyage des vidéos (métadonnées + petites variations invisibles) ----------
 const TAILLE_MAX = 9.5 * 1024 * 1024; // Discord refuse les fichiers de plus de 10 Mo envoyés par un bot
-const ESSAIS = [                       // du plus beau au plus compressé
-  { crf: 20, largeurMax: null },
-  { crf: 23, largeurMax: 1080 },
-  { crf: 28, largeurMax: 720 },
-  { crf: 32, largeurMax: 540 },
-];
+const DUREE_MAX_NETTOYAGE = 4 * 60 * 1000; // au-delà, on envoie l'originale (Discord n'attend que 15 min)
 
 function hasard(min, max) {
   return min + Math.random() * (max - min);
 }
 
-function lancerFfmpeg(args) {
+function lancerFfmpeg(args, timeout = 180_000) {
   return new Promise((resolve, reject) => {
-    execFile(ffmpegPath, args, { timeout: 180_000, maxBuffer: 10 * 1024 * 1024 }, (err, _sortie, erreurs) => {
-      if (err) reject(new Error((erreurs || '').trim() || err.message));
+    execFile(ffmpegPath, args, { timeout, maxBuffer: 10 * 1024 * 1024 }, (err, _sortie, erreurs) => {
+      if (err) reject(Object.assign(new Error((erreurs || '').trim() || err.message), { tropLong: err.killed }));
       else resolve();
     });
   });
@@ -1647,6 +1642,7 @@ async function telecharger(url, fichier) {
 // Nettoie la vidéo `entree` et renvoie le chemin du fichier prêt à envoyer (dans `dossier`),
 // ou null si elle reste trop lourde. Lève une erreur si ffmpeg échoue.
 async function nettoyerFichier(entree, dossier) {
+  const depart = Date.now();
   // Variations tirées au hasard : chaque copie distribuée est unique
   const rognage = 2 * Math.floor(hasard(2, 9));            // 4 à 16 pixels, nombre pair
   const x = 2 * Math.floor(Math.random() * (rognage / 2 + 1)); // position du rognage
@@ -1654,42 +1650,43 @@ async function nettoyerFichier(entree, dossier) {
   const luminosite = hasard(-0.02, 0.02).toFixed(3);
   const saturation = hasard(0.97, 1.03).toFixed(3);
 
-  // Dernier recours : débit calculé d'après la durée, pour tenir à coup sûr sous la limite de Discord
+  // Débit calculé d'après la durée : la vidéo tient sous la limite de Discord dès le premier essai,
+  // au lieu de ré-encoder plusieurs fois (trop lent sur le serveur).
   const duree = await dureeVideo(entree);
-  const essais = [...ESSAIS];
-  if (duree > 0) {
-    const kbpsVideo = Math.floor((TAILLE_MAX * 0.9 * 8) / 1000 / duree) - 96;
-    if (kbpsVideo >= 150) essais.push({ kbps: kbpsVideo, largeurMax: 720, audio: '96k' });
-  }
+  const kbpsMax = duree > 0 ? Math.floor((TAILLE_MAX * 0.9 * 8) / 1000 / duree) - 96 : 2500;
+  const essais = [
+    { largeurMax: 720, kbps: Math.min(kbpsMax, 3500), preset: 'veryfast' },
+    { largeurMax: 540, kbps: Math.floor(Math.min(kbpsMax, 3500) * 0.75), preset: 'ultrafast' },
+  ].filter((e) => e.kbps >= 150);
+  if (!essais.length) return { fichier: null, raison: `vidéo trop longue (${Math.round(duree)} s) pour tenir sous 10 Mo` };
 
   let derniereErreur = null;
   for (const [i, essai] of essais.entries()) {
+    const reste = DUREE_MAX_NETTOYAGE - (Date.now() - depart);
+    if (reste < 20_000) { derniereErreur = derniereErreur || 'nettoyage trop long'; break; }
     const sortie = path.join(dossier, `nettoyee-${i}.mp4`);
-    const largeur = essai.largeurMax ? `min(${essai.largeurMax},trunc(iw/2)*2)` : 'trunc(iw/2)*2';
-    const qualite = essai.kbps
-      ? ['-b:v', `${essai.kbps}k`, '-maxrate', `${essai.kbps}k`, '-bufsize', `${essai.kbps * 2}k`]
-      : ['-crf', String(essai.crf)];
     try {
       await lancerFfmpeg([
         '-hide_banner', '-loglevel', 'error', '-y', '-i', entree,
         '-map', '0:v:0', '-map', '0:a:0?',
         '-map_metadata', '-1', '-map_chapters', '-1',
-        '-vf', `crop=iw-${rognage}:ih-${rognage}:${x}:${y},scale='${largeur}':-2,eq=brightness=${luminosite}:saturation=${saturation},setsar=1`,
-        '-c:v', 'libx264', '-preset', 'veryfast', ...qualite, '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac', '-b:a', essai.audio || '128k',
+        '-vf', `crop=iw-${rognage}:ih-${rognage}:${x}:${y},scale='min(${essai.largeurMax},trunc(iw/2)*2)':-2,eq=brightness=${luminosite}:saturation=${saturation},setsar=1`,
+        '-c:v', 'libx264', '-preset', essai.preset, '-crf', '23',
+        '-maxrate', `${essai.kbps}k`, '-bufsize', `${essai.kbps}k`, '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '96k',
         '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
         '-metadata', 'title=', '-metadata', 'comment=', '-metadata', 'encoder=',
         '-movflags', '+faststart',
         sortie,
-      ]);
+      ], reste);
     } catch (e) {
-      // Un essai qui plante (ou trop long) n'empêche pas d'essayer plus petit
-      derniereErreur = e.message.split('\n').slice(-1)[0].slice(0, 200);
+      derniereErreur = e.tropLong ? 'nettoyage trop long' : e.message.split('\n').slice(-1)[0].slice(0, 200);
       console.error(`Nettoyage (essai ${i + 1}/${essais.length}) :`, e.message);
       await fs.promises.rm(sortie, { force: true });
       continue;
     }
     const { size } = await fs.promises.stat(sortie);
+    console.log(`🧼 Vidéo nettoyée en ${Math.round((Date.now() - depart) / 1000)} s (${(size / 1024 / 1024).toFixed(1)} Mo)`);
     if (size <= TAILLE_MAX) return { fichier: sortie };
     derniereErreur = `trop lourde même compressée (${(size / 1024 / 1024).toFixed(1)} Mo)`;
     await fs.promises.rm(sortie, { force: true });
