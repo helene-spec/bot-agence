@@ -1654,26 +1654,57 @@ async function nettoyerFichier(entree, dossier) {
   const luminosite = hasard(-0.02, 0.02).toFixed(3);
   const saturation = hasard(0.97, 1.03).toFixed(3);
 
-  for (const [i, essai] of ESSAIS.entries()) {
+  // Dernier recours : débit calculé d'après la durée, pour tenir à coup sûr sous la limite de Discord
+  const duree = await dureeVideo(entree);
+  const essais = [...ESSAIS];
+  if (duree > 0) {
+    const kbpsVideo = Math.floor((TAILLE_MAX * 0.9 * 8) / 1000 / duree) - 96;
+    if (kbpsVideo >= 150) essais.push({ kbps: kbpsVideo, largeurMax: 720, audio: '96k' });
+  }
+
+  let derniereErreur = null;
+  for (const [i, essai] of essais.entries()) {
     const sortie = path.join(dossier, `nettoyee-${i}.mp4`);
     const largeur = essai.largeurMax ? `min(${essai.largeurMax},trunc(iw/2)*2)` : 'trunc(iw/2)*2';
-    await lancerFfmpeg([
-      '-hide_banner', '-loglevel', 'error', '-y', '-i', entree,
-      '-map', '0:v:0', '-map', '0:a:0?',
-      '-map_metadata', '-1', '-map_chapters', '-1',
-      '-vf', `crop=iw-${rognage}:ih-${rognage}:${x}:${y},scale='${largeur}':-2,eq=brightness=${luminosite}:saturation=${saturation},setsar=1`,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(essai.crf), '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-b:a', '128k',
-      '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
-      '-metadata', 'title=', '-metadata', 'comment=', '-metadata', 'encoder=',
-      '-movflags', '+faststart',
-      sortie,
-    ]);
+    const qualite = essai.kbps
+      ? ['-b:v', `${essai.kbps}k`, '-maxrate', `${essai.kbps}k`, '-bufsize', `${essai.kbps * 2}k`]
+      : ['-crf', String(essai.crf)];
+    try {
+      await lancerFfmpeg([
+        '-hide_banner', '-loglevel', 'error', '-y', '-i', entree,
+        '-map', '0:v:0', '-map', '0:a:0?',
+        '-map_metadata', '-1', '-map_chapters', '-1',
+        '-vf', `crop=iw-${rognage}:ih-${rognage}:${x}:${y},scale='${largeur}':-2,eq=brightness=${luminosite}:saturation=${saturation},setsar=1`,
+        '-c:v', 'libx264', '-preset', 'veryfast', ...qualite, '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', essai.audio || '128k',
+        '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
+        '-metadata', 'title=', '-metadata', 'comment=', '-metadata', 'encoder=',
+        '-movflags', '+faststart',
+        sortie,
+      ]);
+    } catch (e) {
+      // Un essai qui plante (ou trop long) n'empêche pas d'essayer plus petit
+      derniereErreur = e.message.split('\n').slice(-1)[0].slice(0, 200);
+      console.error(`Nettoyage (essai ${i + 1}/${essais.length}) :`, e.message);
+      await fs.promises.rm(sortie, { force: true });
+      continue;
+    }
     const { size } = await fs.promises.stat(sortie);
-    if (size <= TAILLE_MAX) return sortie;
+    if (size <= TAILLE_MAX) return { fichier: sortie };
+    derniereErreur = `trop lourde même compressée (${(size / 1024 / 1024).toFixed(1)} Mo)`;
     await fs.promises.rm(sortie, { force: true });
   }
-  return null;
+  return { fichier: null, raison: derniereErreur || 'raison inconnue' };
+}
+
+// Durée de la vidéo en secondes (0 si inconnue)
+function dureeVideo(fichier) {
+  return new Promise((resolve) => {
+    execFile(ffmpegPath, ['-hide_banner', '-i', fichier], (_err, _sortie, infos = '') => {
+      const m = infos.match(/Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/);
+      resolve(m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0);
+    });
+  });
 }
 
 function dateDuJour() {
@@ -2479,10 +2510,17 @@ client.on('interactionCreate', async (interaction) => {
       try {
         const entree = path.join(dossier, 'originale');
         let propre = null;
+        let raisonEchec = '';
         try {
           await telecharger(video.url, entree);
-          propre = await nettoyerFichier(entree, dossier).catch((e) => { console.error('Nettoyage :', e.message); return null; });
+          const res = await nettoyerFichier(entree, dossier).catch((e) => ({ fichier: null, raison: e.message }));
+          propre = res.fichier;
+          if (!propre) {
+            raisonEchec = res.raison;
+            console.error('Nettoyage :', raisonEchec);
+          }
         } catch (e) {
+          raisonEchec = `téléchargement impossible : ${e.message}`;
           console.error('Téléchargement :', e.message);
           if (video.estLien) {
             // Lien cassé : la vidéo retourne dans le stock pour qu'un admin la corrige
@@ -2516,7 +2554,7 @@ client.on('interactionCreate', async (interaction) => {
         }
 
         statsDuJour.set(interaction.user.id, (statsDuJour.get(interaction.user.id) || 0) + 1);
-        await log(`📹 ${interaction.user} a pris une vidéo (marché ${marche}) ${propre ? '🧼' : '⚠️ non nettoyée'}${dejaEue ? ' (♻️ il l’avait déjà reçue)' : ''}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''} — encore **${restant}** vidéo(s) jamais reçue(s) par ce VA`);
+        await log(`📹 ${interaction.user} a pris une vidéo (marché ${marche}) ${propre ? '🧼' : `⚠️ non nettoyée (${raisonEchec || 'raison inconnue'})`}${dejaEue ? ' (♻️ il l’avait déjà reçue)' : ''}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''} — encore **${restant}** vidéo(s) jamais reçue(s) par ce VA`);
         // Au plus une alerte par VA et par jour
         if (restant <= cfg.alerteStock && !alertesStock.has(interaction.user.id)) {
           alertesStock.add(interaction.user.id);
