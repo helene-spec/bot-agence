@@ -201,6 +201,8 @@ HEURES_POSTS=16:00,19:00,22:00     (vide = aucun rappel)
 DELAI_DEMANDE_LIEN=60              (minutes ; 0 = ne pas demander le lien)
 RESEAU_POSTS=Instagram
 ```
+Ces rappels sont **supprimés automatiquement 24 h après** leur envoi (vérification toutes les heures, à la minute 5), pour garder les salons propres. Les liens envoyés par les VA, eux, restent.
+
 Quand un VA envoie un **lien** dans son salon, le bot met un ✅ sur son message et le note. Dans `#bot-admin`, le bilan du soir (et `/bilan`) montre combien de liens chaque VA a envoyés (ex. 2/3) et **qui n’a rien envoyé** ; le bilan complet de la veille arrive à 00:05. La liste est gardée dans `donnees/posts.json`.
 
 ### 📊 Daily stat dans `#daily-stat`

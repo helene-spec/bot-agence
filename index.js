@@ -1772,7 +1772,34 @@ async function envoyerAuxVA(textes, heure) {
   return cibles.length;
 }
 
+// Morceaux de phrase fixes qui permettent de reconnaître un rappel du bot (garder en phase avec les textes ci-dessus)
+const SIGNATURES_RAPPEL = [
+  'c’est l’heure de poster un réel', 'petit rappel de', ': un réel à poster sur ton compte',
+  'Peux-tu déposer ici le lien du réel', 'as-tu posté ton réel de',
+];
+const DUREE_VIE_RAPPEL = 24 * 60 * 60 * 1000;
+
+// Supprime les rappels du bot de plus de 24 h dans les salons des VA (fait toutes les heures,
+// donc rien n'est perdu si le bot redémarre entre-temps)
+async function nettoyerAnciensRappels() {
+  let supprimes = 0;
+  for (const { salon } of await salonsDesVA()) {
+    const messages = await salon.messages.fetch({ limit: 100 }).catch(() => null);
+    if (!messages) continue;
+    for (const msg of messages.values()) {
+      if (msg.author.id !== client.user.id) continue;
+      if (Date.now() - msg.createdTimestamp < DUREE_VIE_RAPPEL) continue;
+      if (!SIGNATURES_RAPPEL.some((s) => msg.content.includes(s))) continue;
+      await msg.delete().then(() => supprimes++).catch((e) => console.error(`Suppression rappel (#${salon.name}) :`, e.message));
+    }
+  }
+  if (supprimes) console.log(`🧹 ${supprimes} ancien(s) rappel(s) supprimé(s) dans les salons des VA`);
+}
+
 function programmerRappelsDePosts() {
+  cron.schedule('5 * * * *', () => {
+    nettoyerAnciensRappels().catch((e) => console.error('Nettoyage des rappels :', e.message));
+  }, { timezone: cfg.fuseau });
   for (const heure of cfg.heuresPosts) {
     const [h, m] = heure.split(':').map(Number);
     cron.schedule(`${m} ${h} * * *`, () => {
