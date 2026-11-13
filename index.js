@@ -776,35 +776,35 @@ async function statsParDomaine(lien, corps) {
   return { ...s, totalClicks: s.totalClicks ?? s.clicks };
 }
 
-let statsLienEnGet = false;
+// GET {HOTE_STATS}/statistics/link/{id}?period=…&tz=… : méthode principale (le POST répond 500 sur les liens
+// qui ont des clics, constaté le 13/11/2026). Le POST ne sert qu'en secours, ou pour les demandes filtrées
+// (« include » : pays, humains), que le GET ne sait pas faire. Une nouvelle tentative en cas d'erreur 500.
 async function statsParLien(lien, corps) {
   const ids = await idDuLien(lien);
-  let derniere;
-  // GET (paramètres dans l'URL) ne sait pas filtrer : seulement pour les demandes sans « include »
   const params = new URLSearchParams({ tz: cfg.fuseau });
   for (const k of ['period', 'startDate', 'endDate', 'skipTops']) if (corps[k] !== undefined) params.set(k, String(corps[k]));
   const essais = [];
-  for (const id of ids) {
-    const url = `${HOTE_STATS}/statistics/link/${encodeURIComponent(id)}`;
-    const post = { id, nom: 'POST', url, options: { method: 'POST', body: JSON.stringify({ tz: cfg.fuseau, ...corps }) } };
-    const get = { id, nom: 'GET', url: `${url}?${params}`, options: { method: 'GET' } };
-    if (corps.include) essais.push(post);
-    else essais.push(...(statsLienEnGet ? [get, post] : [post, get]));
-  }
+  if (!corps.include) for (const id of ids) essais.push({ id, nom: 'GET', url: `${HOTE_STATS}/statistics/link/${encodeURIComponent(id)}?${params}`, options: { method: 'GET' } });
+  for (const id of ids) essais.push({ id, nom: 'POST', url: `${HOTE_STATS}/statistics/link/${encodeURIComponent(id)}`, options: { method: 'POST', body: JSON.stringify({ tz: cfg.fuseau, ...corps }) } });
+
+  let premiere = null; // première erreur (celle de la méthode principale), montrée si tout échoue
   for (const e of essais) {
-    const r = await fetch(e.url, { ...e.options, headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' } });
-    if (r.ok) {
-      if (e.id !== ids[0]) idsShortio.set(lien, [e.id]); // on retient l'identifiant qui marche
-      if (e.nom === 'GET' && !statsLienEnGet) console.log('📊 Statistiques Short.io : la méthode GET marche, elle est retenue');
-      statsLienEnGet = e.nom === 'GET';
-      return r.json();
+    for (let tentative = 1; tentative <= 2; tentative++) {
+      const r = await fetch(e.url, { ...e.options, headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' } });
+      if (r.ok) {
+        if (e.id !== ids[0]) idsShortio.set(lien, [e.id]); // on retient l'identifiant qui marche
+        return r.json();
+      }
+      // On garde le texte exact de Short.io pour savoir pourquoi il refuse
+      const detail = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 150);
+      const err = Object.assign(new Error(`Short.io a répondu ${r.status} (${e.nom} ${e.id})${detail ? ` : ${detail}` : ''}`), { status: r.status });
+      premiere ||= err;
+      if (r.status === 401 || r.status === 403) throw err; // clé refusée : inutile d'insister
+      if (r.status >= 500 && tentative === 1) { await new Promise((ok) => setTimeout(ok, 1000)); continue; }
+      break;
     }
-    // On garde le texte exact de Short.io pour savoir pourquoi il refuse
-    const detail = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 150);
-    derniere = Object.assign(new Error(`Short.io a répondu ${r.status} (${e.nom} ${e.id})${detail ? ` : ${detail}` : ''}`), { status: r.status });
-    if (r.status !== 404) break;
   }
-  throw derniere;
+  throw premiere;
 }
 
 // Diagnostic au démarrage (posté dans #bot-admin) : vérifie la clé et le domaine Short.io réellement utilisés
@@ -838,7 +838,7 @@ async function diagnosticShortio() {
     if (exp.status !== 200) { lignes.push(`• Lecture du lien ${info.lien} : ❌ ${exp.status} ${exp.texte}`); break; }
     lignes.push(`• Lien testé : ${info.lien} (idString \`${exp.json.idString}\`, id \`${exp.json.id}\`, domaine du lien n° ${exp.json.DomainId})`);
     for (const id of [...new Set([exp.json.idString, exp.json.id].filter(Boolean).map(String))]) {
-      const st = await appel(`${HOTE_STATS}/statistics/link/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ period: 'today', tz: cfg.fuseau, skipTops: true }) });
+      const st = await appel(`${HOTE_STATS}/statistics/link/${encodeURIComponent(id)}?period=today&tz=${encodeURIComponent(cfg.fuseau)}&skipTops=true`);
       lignes.push(`• Statistiques avec \`${id}\` : ${st.status === 200 ? `✅ OK (${st.json?.totalClicks ?? '?'} clics aujourd’hui)` : `❌ ${st.status} ${st.texte}`}`);
     }
     break;
@@ -1051,6 +1051,7 @@ async function clicsSimples(lien, corpsPeriode) {
   throw derniere;
 }
 
+let filtreEnPanneJusqua = 0;   // demande filtrée (POST) en panne : on passe par la répartition par pays du GET
 let totauxSeulementJusqua = 0; // quand seul link_clicks marche : on ne retente le détail qu'une fois par heure
 async function chiffresDuLien(lien, periode) {
   const corpsPeriode = typeof periode === 'string' ? { period: periode } : periode;
@@ -1075,11 +1076,13 @@ async function chiffresDuLien(lien, periode) {
   let pays = [];
   if (humains > 0 && cfg.paysEligibles.length) {
     let elig;
-    let filtreOk = true;
+    let filtreOk = Date.now() >= filtreEnPanneJusqua;
     try {
+      if (!filtreOk) throw new Error('filtre en panne depuis peu');
       elig = await statsShortio(lien, { ...corpsPeriode, include: { human: true, countries: cfg.paysEligibles } });
       eligiblesShortio = Math.min(Number(elig.humanClicks) || 0, humains);
     } catch (e) {
+      if (filtreOk) filtreEnPanneJusqua = Date.now() + 3_600_000; // on ne retente le filtre qu'une fois par heure
       // L'offre gratuite de Short.io refuse les statistiques filtrées (réponse 404) :
       // on prend la répartition par pays des statistiques simples, plafonnée aux clics humains.
       console.warn(`Stats filtrées refusées par Short.io (${e.message}) : répartition par pays simple pour ${lien}`);
