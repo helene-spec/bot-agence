@@ -718,7 +718,44 @@ async function lienExiste(lien) {
   try { await idDuLien(lien); return true; } catch (e) { return e.status === 404 ? false : null; }
 }
 
+// Statistiques d'un lien. Méthode 1 : statistiques du lien (/statistics/link/{id}). Si Short.io répond 404
+// (cas constaté avec l'offre Free), méthode 2 : statistiques du domaine filtrées sur le chemin du lien,
+// qui donnent les mêmes chiffres (total, humains, pays). La méthode qui marche est retenue.
+let statsParDomaineSeulement = false;
 async function statsShortio(lien, corps) {
+  if (statsParDomaineSeulement) return statsParDomaine(lien, corps);
+  try {
+    return await statsParLien(lien, corps);
+  } catch (e) {
+    if (e.status !== 404) throw e;
+    try {
+      const s = await statsParDomaine(lien, corps);
+      if (!statsParDomaineSeulement) console.log('📊 Statistiques Short.io : passage aux statistiques du domaine (celles du lien répondent 404)');
+      statsParDomaineSeulement = true;
+      return s;
+    } catch (e2) {
+      throw Object.assign(new Error(`${e.message} · via le domaine : ${e2.message}`), { status: e2.status });
+    }
+  }
+}
+
+async function statsParDomaine(lien, corps) {
+  const domaine = await idDomaine();
+  const chemin = new URL(lien).pathname;
+  const r = await fetch(`https://statistics.short.io/statistics/domain/${domaine}`, {
+    method: 'POST',
+    headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ tz: cfg.fuseau, ...corps, include: { ...(corps.include || {}), paths: [chemin] } }),
+  });
+  if (!r.ok) {
+    const detail = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 150);
+    throw Object.assign(new Error(`Short.io a répondu ${r.status}${detail ? ` : ${detail}` : ''}`), { status: r.status });
+  }
+  const s = await r.json();
+  return { ...s, totalClicks: s.totalClicks ?? s.clicks };
+}
+
+async function statsParLien(lien, corps) {
   const ids = await idDuLien(lien);
   let derniere;
   for (const id of ids) {
@@ -789,13 +826,13 @@ async function reparerLiens(guild) {
   const domaine = cfg.shortioDomain;
   const salons = await guild.channels.fetch();
   const lignes = [`🔧 **Réparation des liens** — domaine \`${domaine}\``];
-  let ok = 0, recrees = 0, problemes = 0;
+  let ok = 0, recrees = 0, problemes = 0, numerosVus = false;
 
   const testerStats = async (lien) => {
     idsShortio.delete(lien);
     try {
       const s = await statsShortio(lien, { period: 'total', skipTops: true });
-      return `📊 stats ✅ (${Number(s.totalClicks) || 0} clics au total)`;
+      return `📊 stats ✅ (${Number(s.totalClicks) || 0} clics au total${statsParDomaineSeulement ? ', via les stats du domaine' : ''})`;
     } catch (e) { return `📊 stats ❌ ${e.message}`; }
   };
 
@@ -811,7 +848,13 @@ async function reparerLiens(guild) {
       const r = await fetch(`https://api.short.io/links/expand?domain=${encodeURIComponent(domaine)}&path=${encodeURIComponent(u.pathname.slice(1))}`,
         { headers: { authorization: cfg.shortioKey, accept: 'application/json' } }).catch((e) => ({ status: 0, message: e.message }));
       if (r.status === 404) raison = 'absent du compte Short.io';
-      else if (r.status !== 200) {
+      else if (r.status === 200 && !numerosVus) {
+        // Une seule fois : numéro du domaine vu par le compte vs celui du lien (doivent être identiques)
+        numerosVus = true;
+        const lienDomaineId = (await r.json().catch(() => ({}))).DomainId;
+        const compteDomaineId = await idDomaine().catch((e) => `erreur : ${e.message}`);
+        lignes.push(`ℹ️ N° du domaine dans le compte : ${compteDomaineId} · n° du domaine des liens : ${lienDomaineId ?? '?'}${String(compteDomaineId) === String(lienDomaineId) ? ' ✅' : ' ⚠️ différents'}`);
+      } else if (r.status !== 200) {
         problemes++;
         lignes.push(`⚠️ **${nom}** — ${info.lien} : vérification impossible (Short.io a répondu ${r.status || r.message}), rien n’est changé`);
         continue;
