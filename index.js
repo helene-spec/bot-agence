@@ -739,8 +739,24 @@ async function chiffresDuLien(lien, periode) {
   let eligiblesShortio = 0;
   let pays = [];
   if (humains > 0 && cfg.paysEligibles.length) {
-    const elig = await statsShortio(lien, { ...corpsPeriode, include: { human: true, countries: cfg.paysEligibles } });
-    eligiblesShortio = Math.min(Number(elig.humanClicks) || 0, humains);
+    let elig;
+    let filtreOk = true;
+    try {
+      elig = await statsShortio(lien, { ...corpsPeriode, include: { human: true, countries: cfg.paysEligibles } });
+      eligiblesShortio = Math.min(Number(elig.humanClicks) || 0, humains);
+    } catch (e) {
+      // L'offre gratuite de Short.io refuse les statistiques filtrées (réponse 404) :
+      // on prend la répartition par pays des statistiques simples, plafonnée aux clics humains.
+      console.warn(`Stats filtrées refusées par Short.io (${e.message}) : répartition par pays simple pour ${lien}`);
+      filtreOk = false;
+      elig = await statsShortio(lien, corpsPeriode);
+    }
+    if (!filtreOk) {
+      const somme = (elig.country || [])
+        .filter((p) => cfg.paysEligibles.includes(String(p.country).toUpperCase()))
+        .reduce((t, p) => t + (Number(p.score) || 0), 0);
+      eligiblesShortio = Math.min(somme, humains);
+    }
     pays = (elig.country || [])
       .filter((p) => cfg.paysEligibles.includes(String(p.country).toUpperCase()) && Number(p.score) > 0)
       .sort((a, b) => b.score - a.score)
@@ -1154,8 +1170,9 @@ async function bilanClics(periode = 'today', { avecAbonnes = false } = {}) {
       resultats.push({ cle, info, marche, j, d });
     } catch (e) {
       console.error(`Statistiques Short.io (${info.lien}) :`, e.message);
-      if (e.status === 404) idsShortio.delete(info.lien);
-      const erreur = e.status === 404
+      // Un 404 ne veut pas forcément dire « lien supprimé » : on vérifie que le lien n'existe vraiment plus
+      const supprime = e.status === 404 && (await lienExiste(info.lien)) === false;
+      const erreur = supprime
         ? 'son lien a été supprimé dans Short.io, un nouveau sera créé à son prochain clic sur un bouton'
         : `statistiques indisponibles (${e.message})`;
       resultats.push({ cle, info, marche, erreur });
@@ -1266,7 +1283,8 @@ async function mesClics(member, choix, frais = false) {
       blocs.push(lignes.join('\n'));
     } catch (e) {
       console.error(`Mes clics (${info.lien}) :`, e.message);
-      blocs.push(`🔗 **Ton lien**\n❓ ${e.status === 404
+      const supprime = e.status === 404 && (await lienExiste(info.lien)) === false;
+      blocs.push(`🔗 **Ton lien**\n❓ ${supprime
         ? 'ton lien a été supprimé dans Short.io : clique sur « Reçois mon lien tracking » pour en avoir un nouveau.'
         : 'statistiques indisponibles pour le moment, réessaie dans quelques minutes.'}`);
     }
