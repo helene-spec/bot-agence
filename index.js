@@ -704,8 +704,9 @@ async function appelShortio(url) {
 async function idDuLien(lien) {
   if (idsShortio.has(lien)) return idsShortio.get(lien);
   const u = new URL(lien);
-  const d = await appelShortio(`https://api.short.io/links/expand?domain=${encodeURIComponent(u.hostname)}&path=${encodeURIComponent(u.pathname.slice(1))}`);
-  if (!d.idString && !d.id) throw Object.assign(new Error('lien introuvable dans Short.io'), { status: 404 });
+  const d = await appelShortio(`https://api.short.io/links/expand?domain=${encodeURIComponent(u.hostname)}&path=${encodeURIComponent(u.pathname.slice(1))}`)
+    .catch((e) => { throw Object.assign(e, { introuvable: e.status === 404 }); });
+  if (!d.idString && !d.id) throw Object.assign(new Error('lien introuvable dans Short.io'), { status: 404, introuvable: true });
   // Short.io donne deux identifiants (« idString » et « id ») : on garde les deux, les statistiques essaient l'un puis l'autre
   const ids = [...new Set([d.idString, d.id].filter(Boolean).map(String))];
   idsShortio.set(lien, ids);
@@ -731,9 +732,20 @@ let statsParDomaineSeulement = false;
 async function statsShortio(lien, corps) {
   if (statsParDomaineSeulement) return statsParDomaine(lien, corps);
   try {
-    return await statsParLien(lien, corps);
+    const idEnMemoire = idsShortio.get(lien);
+    try {
+      return await statsParLien(lien, corps);
+    } catch (e) {
+      if (e.status !== 404 || !idEnMemoire) throw e;
+      // L'identifiant gardé en mémoire est peut-être celui d'un ancien lien supprimé : on redemande l'actuel
+      idsShortio.delete(lien);
+      const ids = await idDuLien(lien);
+      if (ids[0] === idEnMemoire[0]) throw e;
+      console.log(`🔄 Identifiant Short.io mis à jour pour ${lien} : ${idEnMemoire[0]} → ${ids[0]}`);
+      return await statsParLien(lien, corps);
+    }
   } catch (e) {
-    if (e.status !== 404) throw e;
+    if (e.status !== 404 || e.introuvable) throw e; // lien vraiment supprimé : pas de secours
     try {
       const s = await statsParDomaine(lien, corps);
       if (!statsParDomaineSeulement) console.log('📊 Statistiques Short.io : passage aux statistiques du domaine (celles du lien répondent 404)');
@@ -844,8 +856,8 @@ async function reparerLiens(guild) {
   const lignes = [`🔧 **Réparation des liens** — domaine \`${domaine}\``];
   let ok = 0, recrees = 0, problemes = 0, numerosVus = false;
 
-  const testerStats = async (lien) => {
-    idsShortio.delete(lien);
+  const testerStats = async (lien, oublierId = true) => {
+    if (oublierId) idsShortio.delete(lien);
     try {
       const s = await statsShortio(lien, { period: 'total', skipTops: true });
       return `📊 stats ✅ (${Number(s.totalClicks) || 0} clics au total${statsParDomaineSeulement ? ', via les stats du domaine' : ''})`;
@@ -859,26 +871,40 @@ async function reparerLiens(guild) {
     let hote = '';
     try { hote = new URL(info.lien).hostname.toLowerCase(); } catch { raison = 'lien illisible'; }
     if (!raison && hote !== domaine) raison = `lien sur un autre domaine (${hote})`;
+    let majId = '';
     if (!raison) {
       const u = new URL(info.lien);
       const r = await fetch(`https://api.short.io/links/expand?domain=${encodeURIComponent(domaine)}&path=${encodeURIComponent(u.pathname.slice(1))}`,
         { headers: { authorization: cfg.shortioKey, accept: 'application/json' } }).catch((e) => ({ status: 0, message: e.message }));
       if (r.status === 404) raison = 'absent du compte Short.io';
-      else if (r.status === 200 && !numerosVus) {
-        // Une seule fois : numéro du domaine vu par le compte vs celui du lien (doivent être identiques)
-        numerosVus = true;
-        const lienDomaineId = (await r.json().catch(() => ({}))).DomainId;
-        const compteDomaineId = await idDomaine().catch((e) => `erreur : ${e.message}`);
-        lignes.push(`ℹ️ N° du domaine dans le compte : ${compteDomaineId} · n° du domaine des liens : ${lienDomaineId ?? '?'}${String(compteDomaineId) === String(lienDomaineId) ? ' ✅' : ' ⚠️ différents'}`);
-      } else if (r.status !== 200) {
+      else if (r.status !== 200) {
         problemes++;
         lignes.push(`⚠️ **${nom}** — ${info.lien} : vérification impossible (Short.io a répondu ${r.status || r.message}), rien n’est changé`);
         continue;
+      } else {
+        const d = await r.json().catch(() => ({}));
+        if (!numerosVus) {
+          // Une seule fois : numéro du domaine vu par le compte vs celui du lien (doivent être identiques)
+          numerosVus = true;
+          const compteDomaineId = await idDomaine().catch((e) => `erreur : ${e.message}`);
+          lignes.push(`ℹ️ N° du domaine dans le compte : ${compteDomaineId} · n° du domaine des liens : ${d.DomainId ?? '?'}${String(compteDomaineId) === String(d.DomainId) ? ' ✅' : ' ⚠️ différents'}`);
+        }
+        // Identifiant ACTUEL du lien : remplace l'ancien (en mémoire et dans les données du bot)
+        const ids = [...new Set([d.idString, d.id].filter(Boolean).map(String))];
+        if (ids.length) {
+          const ancienId = liensVA[cle].idShortio || (idsShortio.get(info.lien) || [])[0];
+          idsShortio.set(info.lien, ids);
+          if (d.idString && liensVA[cle].idShortio !== String(d.idString)) {
+            liensVA[cle].idShortio = String(d.idString);
+            await sauverLiensVA();
+          }
+          majId = ancienId && ancienId !== ids[0] ? ` · 🔄 identifiant mis à jour (\`${ancienId}\` → \`${ids[0]}\`)` : ` · id \`${ids[0]}\``;
+        }
       }
     }
     if (!raison) {
       ok++;
-      lignes.push(`✅ **${nom}** — ${info.lien} existe · ${await testerStats(info.lien)}`);
+      lignes.push(`✅ **${nom}** — ${info.lien} existe${majId} · ${await testerStats(info.lien, false)}`);
       continue;
     }
 
