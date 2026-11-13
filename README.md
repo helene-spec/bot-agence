@@ -164,6 +164,8 @@ Les messages avec boutons apparaissent. Tu peux faire pareil dans un salon `post
 **Commandes admin** (tape-les dans n'importe quel salon) :
 - **`/stock`** → combien de vidéos il y a dans le stock
 - **`/bilan`** → le bilan des VA en direct
+- **`/test-shortio`** → teste l’API Short.io (domaines, liste des liens, toutes les méthodes de statistiques) et montre la réponse brute de chaque appel, visible par toi seule. La clé n’est jamais affichée.
+  Si Short.io refuse les statistiques détaillées (offre Free), le bot utilise le **total simple de clics par lien** (`link_clicks`) : le daily stat et la paie l’indiquent par « ⚠️ Total NON filtré » (robots et pays non payés inclus, radar désactivé).
 - **`/reparer-liens`** → vérifie le lien Short.io de chaque VA sur le domaine `SHORTIO_DOMAIN`. Si un lien n’y existe plus (supprimé, ou créé sur un autre compte/domaine), le bot en crée un nouveau, l’enregistre et prévient le VA dans son salon privé. Il teste aussi les statistiques de chaque lien et affiche le résultat (visible par toi seule).
 
 **Donner l'accès à un nouveau VA** : clic droit sur son pseudo → *Rôles* → coche **VA**.

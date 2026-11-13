@@ -847,6 +847,74 @@ async function diagnosticShortio() {
   return lignes.join('\n');
 }
 
+// /test-shortio : fait les appels utiles à l'API Short.io et montre la réponse BRUTE de chacun
+// (pour savoir ce que l'offre permet). La clé n'apparaît jamais dans le rapport.
+async function testShortio() {
+  const L = ['🧪 **Test brut de l’API Short.io**'];
+  const appel = async (methode, url, corps) => {
+    try {
+      const r = await fetch(url, {
+        method: methode,
+        headers: { authorization: cfg.shortioKey, accept: 'application/json', ...(corps ? { 'content-type': 'application/json' } : {}) },
+        ...(corps ? { body: JSON.stringify(corps) } : {}),
+      });
+      const texte = await r.text();
+      let json = null;
+      try { json = JSON.parse(texte); } catch {}
+      return { status: r.status, texte, json };
+    } catch (e) { return { status: 0, texte: e.message, json: null }; }
+  };
+  const brut = (t, n = 250) => `\`${(t || '(vide)').replace(/\s+/g, ' ').replace(/`/g, "'").slice(0, n)}\``;
+  const ligne = (methode, url, r, corps) => L.push(`• ${methode} ${url.replace(/^https:\/\//, '')}${corps ? ` ${JSON.stringify(corps)}` : ''}\n  → **${r.status}** ${brut(r.texte)}`);
+
+  // 1. Domaines
+  const dom = await appel('GET', 'https://api.short.io/api/domains');
+  const domaines = Array.isArray(dom.json) ? dom.json : [];
+  L.push(`\n**1. Domaines** → ${dom.status} : ${domaines.map((d) => `${d.hostname} (id ${d.id})`).join(', ') || brut(dom.texte)}`);
+  const d = domaines.find((x) => x.hostname === cfg.shortioDomain);
+  if (!d) { L.push(`❌ ${cfg.shortioDomain} introuvable : arrêt du test.`); return L.join('\n'); }
+
+  // 2. Liste des liens : y a-t-il un nombre de clics ?
+  const urlListe = `https://api.short.io/api/links?domain_id=${d.id}&limit=150`;
+  const liste = await appel('GET', urlListe);
+  const liens = liste.json?.links || [];
+  L.push(`\n**2. Liste des liens** GET ${urlListe.replace('https://', '')} → **${liste.status}**, ${liens.length} lien(s)`);
+  if (liens[0]) {
+    L.push(`Champs d’un lien : ${Object.keys(liens[0]).join(', ')}`);
+    const champsClics = Object.keys(liens[0]).filter((k) => /click|stat|visit/i.test(k) && k !== 'clicksLimit');
+    L.push(champsClics.length ? `✅ Champs liés aux clics : ${champsClics.join(', ')}` : '❌ Aucun champ de nombre de clics dans la liste (clicksLimit n’est qu’une limite).');
+    for (const l of liens.slice(0, 10)) {
+      L.push(`  /${l.path} · id \`${l.id}\` · idString \`${l.idString}\`${champsClics.map((k) => ` · ${k}=${JSON.stringify(l[k])}`).join('')}`);
+    }
+  } else L.push(brut(liste.texte));
+
+  // 3. Statistiques, toutes les méthodes, sur le premier lien de VA présent dans la liste (sinon le premier lien)
+  const chemins = new Set(Object.values(liensVA).map((i) => { try { return new URL(i.lien).pathname.slice(1); } catch { return ''; } }));
+  const cible = liens.find((l) => chemins.has(l.path)) || liens[0];
+  if (!cible) return L.join('\n');
+  const ids = [...new Set([cible.id, cible.idString].filter(Boolean).map(String))];
+  L.push(`\n**3. Statistiques du lien /${cible.path}** (période « total »)`);
+  for (const hote of HOTES_LINK_CLICKS) {
+    const u = `${hote}/statistics/domain/${d.id}/link_clicks?ids=${encodeURIComponent(ids.join(','))}`;
+    ligne('GET', u, await appel('GET', u));
+  }
+  for (const id of ids) {
+    for (const hote of ['https://statistics.short.io', 'https://api-v2.short.io']) {
+      const u = `${hote}/statistics/link/${encodeURIComponent(id)}?period=total&tz=${encodeURIComponent(cfg.fuseau)}`;
+      ligne('GET', u, await appel('GET', u));
+    }
+    const u = `https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`;
+    ligne('POST', u, await appel('POST', u, { period: 'total', tz: cfg.fuseau }), { period: 'total' });
+  }
+  for (const hote of ['https://statistics.short.io', 'https://api-v2.short.io']) {
+    const u = `${hote}/statistics/domain/${d.id}`;
+    ligne('POST', u, await appel('POST', u, { period: 'total', tz: cfg.fuseau, skipTops: true }), { period: 'total' });
+  }
+  const u = `https://statistics.short.io/statistics/domain/${d.id}/last_clicks`;
+  ligne('POST', u, await appel('POST', u, { period: 'last7', limit: 2 }), { period: 'last7', limit: 2 });
+  return L.join('\n');
+}
+
 // /reparer-liens : vérifie le lien de chaque VA sur le domaine SHORTIO_DOMAIN. S'il n'y existe pas, en crée un
 // nouveau (même clé, donc l'invitation Telegram et les abonnés sont gardés) et prévient le VA dans son salon privé.
 // Teste aussi l'API de statistiques sur chaque lien. Renvoie le rapport à afficher.
@@ -944,9 +1012,56 @@ async function reparerLiens(guild) {
 // ou { period: 'custom', startDate: 'aaaa-mm-jj', endDate: 'aaaa-mm-jj' } (date de fin EXCLUE par Short.io)
 // Les faux clics repérés par le radar (VPN/serveur, clic répété, provenance, ordinateur) sont retirés des
 // clics éligibles : retires = combien. Si le radar est indisponible, retires = null et rien n'est retiré.
+// Dernier recours : /statistics/domain/{id}/link_clicks?ids=… ne donne que le NOMBRE TOTAL de clics par lien
+// (ni humain/robot, ni pays). Essayé sur api-v2.short.io puis statistics.short.io, avec chaque identifiant du lien.
+const HOTES_LINK_CLICKS = ['https://api-v2.short.io', 'https://statistics.short.io'];
+let hoteLinkClicks = null;
+async function clicsSimples(lien, corpsPeriode) {
+  const domaine = await idDomaine();
+  const ids = await idDuLien(lien);
+  const params = new URLSearchParams();
+  const p = corpsPeriode.period;
+  if (p === 'today') { params.set('startDate', jourDecale(0).ymd); params.set('endDate', jourDecale(1).ymd); }
+  else if (p === 'yesterday') { params.set('startDate', jourDecale(-1).ymd); params.set('endDate', jourDecale(0).ymd); }
+  else if (p === 'custom') { params.set('startDate', corpsPeriode.startDate); params.set('endDate', corpsPeriode.endDate); }
+  let derniere;
+  for (const hote of hoteLinkClicks ? [hoteLinkClicks] : HOTES_LINK_CLICKS) {
+    for (const id of ids) {
+      const q = new URLSearchParams(params);
+      q.set('ids', id);
+      const r = await fetch(`${hote}/statistics/domain/${domaine}/link_clicks?${q}`, { headers: { authorization: cfg.shortioKey, accept: 'application/json' } });
+      if (r.ok) {
+        const d = await r.json();
+        const n = Number(d[id] ?? Object.values(d)[0] ?? 0) || 0;
+        if (hoteLinkClicks !== hote) console.log(`📊 Statistiques Short.io : link_clicks marche sur ${hote} (totaux seulement)`);
+        hoteLinkClicks = hote;
+        return n;
+      }
+      const detail = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 120);
+      derniere = Object.assign(new Error(`link_clicks ${hote} : ${r.status}${detail ? ` ${detail}` : ''}`), { status: r.status });
+    }
+  }
+  throw derniere;
+}
+
+let totauxSeulementJusqua = 0; // quand seul link_clicks marche : on ne retente le détail qu'une fois par heure
 async function chiffresDuLien(lien, periode) {
   const corpsPeriode = typeof periode === 'string' ? { period: periode } : periode;
-  const tous = await statsShortio(lien, { ...corpsPeriode, skipTops: true });
+  let tous;
+  try {
+    if (Date.now() < totauxSeulementJusqua) throw Object.assign(new Error('statistiques détaillées refusées'), { status: 404 });
+    tous = await statsShortio(lien, { ...corpsPeriode, skipTops: true });
+  } catch (e) {
+    if (e.status !== 404 || e.introuvable) throw e;
+    // Statistiques détaillées refusées : on prend le total simple. Sans humain/robot ni pays, tous les clics
+    // sont comptés comme éligibles, et le résultat est marqué « non filtré » partout où il est affiché.
+    let n;
+    try { n = await clicsSimples(lien, corpsPeriode); } catch (e2) {
+      throw Object.assign(new Error(`${e.message} · ${e2.message}`), { status: e.status });
+    }
+    if (Date.now() >= totauxSeulementJusqua) totauxSeulementJusqua = Date.now() + 3_600_000;
+    return { total: n, humains: n, bots: 0, eligibles: n, nonEligibles: 0, retires: null, pays: [], nonFiltre: true };
+  }
   const total = Number(tous.totalClicks) || 0;
   const humains = Math.min(Number(tous.humanClicks) || 0, total);
   let eligiblesShortio = 0;
@@ -1405,7 +1520,8 @@ async function bilanClics(periode = 'today', { avecAbonnes = false } = {}) {
       `💰 Montant : **${montant(j.eligibles)}**`,
     ];
     if (j.pays.length) lignes.push(`🌍 Pays éligibles : ${j.pays.join(', ')}`);
-    if (j.retires === null) lignes.push('⚠️ Radar des faux clics indisponible : clics non contrôlés');
+    if (j.nonFiltre) lignes.push('⚠️ **Total NON filtré** (offre Free de Short.io) : robots et pays non payés inclus');
+    else if (j.retires === null) lignes.push('⚠️ Radar des faux clics indisponible : clics non contrôlés');
     if (avecTelegram) {
       const s = abonnesDuVA(cle, jour);
       lignes.push(`📲 Nouveaux abonnés : **${s.nouveaux}**${s.partis ? ` (partis : ${s.partis})` : ''}`);
@@ -1491,6 +1607,7 @@ async function mesClics(member, choix, frais = false) {
         `💰 Montant : **${montant(c.eligibles)}**`,
       ];
       if (c.pays.length) lignes.push(`🌍 Pays éligibles : ${c.pays.join(', ')}`);
+      if (c.nonFiltre) lignes.push('⚠️ Total provisoire : le détail par pays n’est pas disponible pour le moment.');
       // Les abonnés Telegram ne sont pas montrés aux VA (réservés aux admins)
       if (beaucoupDeBots(c)) lignes.push(`⚠️ Beaucoup de clics de bots : ${c.bots}`);
       blocs.push(lignes.join('\n'));
@@ -2158,6 +2275,9 @@ client.once('clientReady', async () => {
     new SlashCommandBuilder().setName('bilan')
       .setDescription('Voir le bilan des VA aujourd’hui')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('test-shortio')
+      .setDescription('Teste l’API Short.io et montre la réponse brute de chaque appel')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('reparer-liens')
       .setDescription('Vérifie le lien Short.io de chaque VA et recrée ceux qui n’existent plus sur le domaine')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -2351,6 +2471,22 @@ client.on('interactionCreate', async (interaction) => {
             ? '❌ Il manque une permission au bot : *Paramètres du serveur → Rôles* → rôle du bot → active **Gérer les webhooks**.'
             : `❌ Envoi impossible : ${e.message}`);
         }
+      }
+
+      if (nom === 'test-shortio') {
+        if (!estAdmin(interaction.member)) {
+          return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (!cfg.shortioKey || !cfg.shortioDomain) {
+          return interaction.editReply('⚠️ Short.io n’est pas configuré (SHORTIO_API_KEY ou SHORTIO_DOMAIN vide).');
+        }
+        const rapport = await testShortio();
+        for (const [i, morceau] of decouperMessage(rapport).entries()) {
+          if (i === 0) await interaction.editReply({ content: morceau, allowedMentions: { parse: [] } });
+          else await interaction.followUp({ content: morceau, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        }
+        return;
       }
 
       if (nom === 'reparer-liens') {
