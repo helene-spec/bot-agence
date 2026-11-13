@@ -364,9 +364,9 @@ function lienDuVA(member, marche) {
   return liensEnCours.get(member.id);
 }
 
-async function obtenirLienDuVA(member, marche) {
+async function obtenirLienDuVA(member, marche, forcer = false) {
   const cle = cleDuVA(member.id) || `${member.id}:${marche}`;
-  if (liensVA[cle]) {
+  if (liensVA[cle] && !forcer) {
     const ancien = liensVA[cle].lien;
     if ((await lienExiste(ancien)) !== false) return { lien: ancien, nouveau: false };
     idsShortio.delete(ancien);
@@ -779,6 +779,79 @@ async function diagnosticShortio() {
     const sd = await appel(`https://statistics.short.io/statistics/domain/${trouve.id}?period=today&tz=${encodeURIComponent(cfg.fuseau)}`);
     lignes.push(`• Statistiques du domaine : ${sd.status === 200 ? '✅ OK' : `❌ ${sd.status} ${sd.texte}`}`);
   }
+  return lignes.join('\n');
+}
+
+// /reparer-liens : vérifie le lien de chaque VA sur le domaine SHORTIO_DOMAIN. S'il n'y existe pas, en crée un
+// nouveau (même clé, donc l'invitation Telegram et les abonnés sont gardés) et prévient le VA dans son salon privé.
+// Teste aussi l'API de statistiques sur chaque lien. Renvoie le rapport à afficher.
+async function reparerLiens(guild) {
+  const domaine = cfg.shortioDomain;
+  const salons = await guild.channels.fetch();
+  const lignes = [`🔧 **Réparation des liens** — domaine \`${domaine}\``];
+  let ok = 0, recrees = 0, problemes = 0;
+
+  const testerStats = async (lien) => {
+    idsShortio.delete(lien);
+    try {
+      const s = await statsShortio(lien, { period: 'total', skipTops: true });
+      return `📊 stats ✅ (${Number(s.totalClicks) || 0} clics au total)`;
+    } catch (e) { return `📊 stats ❌ ${e.message}`; }
+  };
+
+  for (const [cle, info] of Object.entries({ ...liensVA })) {
+    const [idDiscord, marche = 'US'] = cle.split(':');
+    const nom = info.nom || idDiscord;
+    let raison = null;
+    let hote = '';
+    try { hote = new URL(info.lien).hostname.toLowerCase(); } catch { raison = 'lien illisible'; }
+    if (!raison && hote !== domaine) raison = `lien sur un autre domaine (${hote})`;
+    if (!raison) {
+      const u = new URL(info.lien);
+      const r = await fetch(`https://api.short.io/links/expand?domain=${encodeURIComponent(domaine)}&path=${encodeURIComponent(u.pathname.slice(1))}`,
+        { headers: { authorization: cfg.shortioKey, accept: 'application/json' } }).catch((e) => ({ status: 0, message: e.message }));
+      if (r.status === 404) raison = 'absent du compte Short.io';
+      else if (r.status !== 200) {
+        problemes++;
+        lignes.push(`⚠️ **${nom}** — ${info.lien} : vérification impossible (Short.io a répondu ${r.status || r.message}), rien n’est changé`);
+        continue;
+      }
+    }
+    if (!raison) {
+      ok++;
+      lignes.push(`✅ **${nom}** — ${info.lien} existe · ${await testerStats(info.lien)}`);
+      continue;
+    }
+
+    const membre = await guild.members.fetch(idDiscord).catch(() => null);
+    if (!membre) {
+      problemes++;
+      lignes.push(`👋 **${nom}** — ${raison}, mais il a quitté le serveur : ignoré`);
+      continue;
+    }
+    const ancien = info.lien;
+    idsShortio.delete(ancien);
+    const { lien } = await obtenirLienDuVA(membre, marche, true).catch((e) => ({ lien: null, erreur: e.message }));
+    if (!lien) {
+      problemes++;
+      lignes.push(`❌ **${nom}** — ${raison} : création du nouveau lien impossible (voir les journaux Railway)`);
+      continue;
+    }
+    recrees++;
+    const salon = salons.find((s) => s?.topic === `accueil:${idDiscord}`);
+    let avis = '⚠️ salon privé introuvable, préviens-le toi-même';
+    if (salon) {
+      avis = await salon.send({
+        content: `${membre} 🔗 **Ton lien tracking a changé !**\nVoici ton nouveau lien : ${lien}\n` +
+          '👉 Remplace l’ancien partout (bio, story, posts) **dès maintenant** : l’ancien ne compte plus tes clics.',
+        allowedMentions: { users: [membre.id] },
+      }).then(() => `VA prévenu dans ${salon}`).catch((e) => `⚠️ message non envoyé (${e.message})`);
+    }
+    lignes.push(`🆕 **${nom}** — ${raison} (${ancien}) → nouveau lien ${lien} · ${avis} · ${await testerStats(lien)}`);
+  }
+
+  if (!Object.keys(liensVA).length) lignes.push('_Aucun VA n’a encore de lien._');
+  lignes.push(`\n**Résultat :** ${ok} lien(s) OK · ${recrees} recréé(s) · ${problemes} à regarder`);
   return lignes.join('\n');
 }
 
@@ -2000,6 +2073,9 @@ client.once('clientReady', async () => {
     new SlashCommandBuilder().setName('bilan')
       .setDescription('Voir le bilan des VA aujourd’hui')
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('reparer-liens')
+      .setDescription('Vérifie le lien Short.io de chaque VA et recrée ceux qui n’existent plus sur le domaine')
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('stats')
       .setDescription('Voir les clics, montants et abonnés de chaque VA')
       .addStringOption((o) => o.setName('jour').setDescription('Par défaut : aujourd’hui')
@@ -2190,6 +2266,24 @@ client.on('interactionCreate', async (interaction) => {
             ? '❌ Il manque une permission au bot : *Paramètres du serveur → Rôles* → rôle du bot → active **Gérer les webhooks**.'
             : `❌ Envoi impossible : ${e.message}`);
         }
+      }
+
+      if (nom === 'reparer-liens') {
+        if (!estAdmin(interaction.member)) {
+          return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        if (!cfg.shortioKey || !cfg.shortioDomain) {
+          return interaction.editReply('⚠️ Short.io n’est pas configuré (SHORTIO_API_KEY ou SHORTIO_DOMAIN vide).');
+        }
+        await interaction.editReply('🔧 Vérification des liens en cours…');
+        const rapport = await reparerLiens(interaction.guild);
+        for (const [i, morceau] of decouperMessage(rapport).entries()) {
+          if (i === 0) await interaction.editReply({ content: morceau, allowedMentions: { parse: [] } });
+          else await interaction.followUp({ content: morceau, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        }
+        await log(`🔧 ${interaction.user} a lancé /reparer-liens.`).catch(() => {});
+        return;
       }
 
       if (nom === 'radar') {

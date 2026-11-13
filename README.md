@@ -164,6 +164,7 @@ Les messages avec boutons apparaissent. Tu peux faire pareil dans un salon `post
 **Commandes admin** (tape-les dans n'importe quel salon) :
 - **`/stock`** → combien de vidéos il y a dans le stock
 - **`/bilan`** → le bilan des VA en direct
+- **`/reparer-liens`** → vérifie le lien Short.io de chaque VA sur le domaine `SHORTIO_DOMAIN`. Si un lien n’y existe plus (supprimé, ou créé sur un autre compte/domaine), le bot en crée un nouveau, l’enregistre et prévient le VA dans son salon privé. Il teste aussi les statistiques de chaque lien et affiche le résultat (visible par toi seule).
 
 **Donner l'accès à un nouveau VA** : clic droit sur son pseudo → *Rôles* → coche **VA**.
 
