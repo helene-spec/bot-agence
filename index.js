@@ -572,7 +572,7 @@ async function brancherInvitations() {
   for (const [cle, info] of Object.entries(liensVA)) {
     if (info.invitation) continue;
     try {
-      const id = await idDuLien(info.lien); // lien supprimé : il sera recréé (avec invitation) au prochain clic du VA
+      const [id] = await idDuLien(info.lien); // lien supprimé : il sera recréé (avec invitation) au prochain clic du VA
       const invitation = await invitationDuVA(cle, info.nom);
       if (!invitation) continue;
       await modifierDestinationShortio(id, invitation);
@@ -705,9 +705,11 @@ async function idDuLien(lien) {
   if (idsShortio.has(lien)) return idsShortio.get(lien);
   const u = new URL(lien);
   const d = await appelShortio(`https://api.short.io/links/expand?domain=${encodeURIComponent(u.hostname)}&path=${encodeURIComponent(u.pathname.slice(1))}`);
-  if (!d.idString) throw Object.assign(new Error('lien introuvable dans Short.io'), { status: 404 });
-  idsShortio.set(lien, d.idString);
-  return d.idString;
+  if (!d.idString && !d.id) throw Object.assign(new Error('lien introuvable dans Short.io'), { status: 404 });
+  // Short.io donne deux identifiants (« idString » et « id ») : on garde les deux, les statistiques essaient l'un puis l'autre
+  const ids = [...new Set([d.idString, d.id].filter(Boolean).map(String))];
+  idsShortio.set(lien, ids);
+  return ids;
 }
 
 // true si le lien existe dans Short.io, false s'il a été supprimé, null si on ne sait pas (Short.io injoignable)
@@ -717,14 +719,24 @@ async function lienExiste(lien) {
 }
 
 async function statsShortio(lien, corps) {
-  const id = await idDuLien(lien);
-  const r = await fetch(`https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`, {
-    method: 'POST',
-    headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ tz: cfg.fuseau, ...corps }),
-  });
-  if (!r.ok) throw Object.assign(new Error(`Short.io a répondu ${r.status}`), { status: r.status });
-  return r.json();
+  const ids = await idDuLien(lien);
+  let derniere;
+  for (const id of ids) {
+    const r = await fetch(`https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ tz: cfg.fuseau, ...corps }),
+    });
+    if (r.ok) {
+      if (id !== ids[0]) idsShortio.set(lien, [id]); // on retient l'identifiant qui marche
+      return r.json();
+    }
+    // On garde le texte exact de Short.io pour savoir pourquoi il refuse
+    const detail = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 150);
+    derniere = Object.assign(new Error(`Short.io a répondu ${r.status}${detail ? ` : ${detail}` : ''}`), { status: r.status });
+    if (r.status !== 404) break;
+  }
+  throw derniere;
 }
 
 // periode : 'today' (aujourd'hui), 'yesterday' (hier) ou 'total' (depuis la création), dans le fuseau du bot,
