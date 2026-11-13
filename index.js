@@ -709,6 +709,12 @@ async function idDuLien(lien) {
   // Short.io donne deux identifiants (« idString » et « id ») : on garde les deux, les statistiques essaient l'un puis l'autre
   const ids = [...new Set([d.idString, d.id].filter(Boolean).map(String))];
   idsShortio.set(lien, ids);
+  // On enregistre l'identifiant interne (idString, « lnk_… ») avec le lien du VA, pour référence
+  const info = Object.values(liensVA).find((i) => i.lien === lien);
+  if (info && d.idString && info.idShortio !== String(d.idString)) {
+    info.idShortio = String(d.idString);
+    await sauverLiensVA().catch((e) => console.error('Sauvegarde idString :', e.message));
+  }
   return ids;
 }
 
@@ -755,22 +761,32 @@ async function statsParDomaine(lien, corps) {
   return { ...s, totalClicks: s.totalClicks ?? s.clicks };
 }
 
+let statsLienEnGet = false;
 async function statsParLien(lien, corps) {
   const ids = await idDuLien(lien);
   let derniere;
+  // GET (paramètres dans l'URL) ne sait pas filtrer : seulement pour les demandes sans « include »
+  const params = new URLSearchParams({ tz: cfg.fuseau });
+  for (const k of ['period', 'startDate', 'endDate', 'skipTops']) if (corps[k] !== undefined) params.set(k, String(corps[k]));
+  const essais = [];
   for (const id of ids) {
-    const r = await fetch(`https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`, {
-      method: 'POST',
-      headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ tz: cfg.fuseau, ...corps }),
-    });
+    const url = `https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`;
+    const post = { id, nom: 'POST', url, options: { method: 'POST', body: JSON.stringify({ tz: cfg.fuseau, ...corps }) } };
+    const get = { id, nom: 'GET', url: `${url}?${params}`, options: { method: 'GET' } };
+    if (corps.include) essais.push(post);
+    else essais.push(...(statsLienEnGet ? [get, post] : [post, get]));
+  }
+  for (const e of essais) {
+    const r = await fetch(e.url, { ...e.options, headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' } });
     if (r.ok) {
-      if (id !== ids[0]) idsShortio.set(lien, [id]); // on retient l'identifiant qui marche
+      if (e.id !== ids[0]) idsShortio.set(lien, [e.id]); // on retient l'identifiant qui marche
+      if (e.nom === 'GET' && !statsLienEnGet) console.log('📊 Statistiques Short.io : la méthode GET marche, elle est retenue');
+      statsLienEnGet = e.nom === 'GET';
       return r.json();
     }
     // On garde le texte exact de Short.io pour savoir pourquoi il refuse
     const detail = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 150);
-    derniere = Object.assign(new Error(`Short.io a répondu ${r.status}${detail ? ` : ${detail}` : ''}`), { status: r.status });
+    derniere = Object.assign(new Error(`Short.io a répondu ${r.status} (${e.nom} ${e.id})${detail ? ` : ${detail}` : ''}`), { status: r.status });
     if (r.status !== 404) break;
   }
   throw derniere;
