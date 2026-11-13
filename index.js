@@ -44,8 +44,8 @@ const cfg = {
   heureBilan: process.env.HEURE_BILAN || '23:00',
   fuseau: process.env.FUSEAU || 'Europe/Paris',
   alerteStock: parseInt(process.env.ALERTE_STOCK || '5', 10),
-  shortioKey: process.env.SHORTIO_API_KEY,
-  shortioDomain: process.env.SHORTIO_DOMAIN,
+  shortioKey: (process.env.SHORTIO_API_KEY || '').trim(),
+  shortioDomain: (process.env.SHORTIO_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase(),
   statsChannelId: process.env.STATS_CHANNEL_ID || null,
   nomModele: (process.env.NOM_MODELE || '').trim(),
   lienDestination: process.env.LIEN_DESTINATION,
@@ -737,6 +737,49 @@ async function statsShortio(lien, corps) {
     if (r.status !== 404) break;
   }
   throw derniere;
+}
+
+// Diagnostic au démarrage (posté dans #bot-admin) : vérifie la clé et le domaine Short.io réellement utilisés
+// par le bot (variables de Railway), puis teste les statistiques sur un vrai lien. La clé n'est jamais affichée.
+async function diagnosticShortio() {
+  if (!cfg.shortioKey) return '🩺 **Diagnostic Short.io** : SHORTIO_API_KEY est vide.';
+  const cle = cfg.shortioKey.trim();
+  const lignes = ['🩺 **Diagnostic Short.io** (au démarrage)'];
+  const type = cle.startsWith('sk_') ? 'secrète (sk_)' : cle.startsWith('pk_') ? '⚠️ PUBLIQUE (pk_) : elle ne permet pas de lire les statistiques' : `format inconnu (${cle.length} caractères)`;
+  lignes.push(`• Clé API : ${type}${cle !== cfg.shortioKey ? ' — ⚠️ contient des espaces au début/à la fin' : ''}`);
+  const appel = async (url, options = {}) => {
+    const r = await fetch(url, { ...options, headers: { authorization: cfg.shortioKey, accept: 'application/json', 'content-type': 'application/json' } });
+    const texte = await r.text().catch(() => '');
+    let json = null;
+    try { json = JSON.parse(texte); } catch {}
+    return { status: r.status, json, texte: texte.replace(/\s+/g, ' ').slice(0, 120) };
+  };
+  const dom = await appel('https://api.short.io/api/domains');
+  const hotes = Array.isArray(dom.json) ? dom.json.map((d) => d.hostname) : [];
+  const domaineCfg = (cfg.shortioDomain || '').trim();
+  const trouve = Array.isArray(dom.json) && dom.json.find((d) => d.hostname === domaineCfg);
+  lignes.push(`• SHORTIO_DOMAIN = \`${domaineCfg || '(vide)'}\` → ${trouve ? `✅ trouvé dans le compte (id ${trouve.id})` : `❌ absent du compte (réponse ${dom.status}, domaines du compte : ${hotes.join(', ') || 'aucun'})`}`);
+  const hotesLiens = [...new Set(Object.values(liensVA).map((i) => { try { return new URL(i.lien).hostname; } catch { return '?'; } }))];
+  if (hotesLiens.length) lignes.push(`• Domaine des liens des VA : ${hotesLiens.map((h) => `\`${h}\`${h === domaineCfg ? '' : ' ⚠️ différent de SHORTIO_DOMAIN'}`).join(', ')}`);
+
+  // Test des statistiques sur le premier lien qui existe encore
+  for (const info of Object.values(liensVA)) {
+    const u = new URL(info.lien);
+    const exp = await appel(`https://api.short.io/links/expand?domain=${encodeURIComponent(u.hostname)}&path=${encodeURIComponent(u.pathname.slice(1))}`);
+    if (exp.status === 404) continue;
+    if (exp.status !== 200) { lignes.push(`• Lecture du lien ${info.lien} : ❌ ${exp.status} ${exp.texte}`); break; }
+    lignes.push(`• Lien testé : ${info.lien} (idString \`${exp.json.idString}\`, id \`${exp.json.id}\`, domaine du lien n° ${exp.json.DomainId})`);
+    for (const id of [...new Set([exp.json.idString, exp.json.id].filter(Boolean).map(String))]) {
+      const st = await appel(`https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ period: 'today', tz: cfg.fuseau, skipTops: true }) });
+      lignes.push(`• Statistiques avec \`${id}\` : ${st.status === 200 ? `✅ OK (${st.json?.totalClicks ?? '?'} clics aujourd’hui)` : `❌ ${st.status} ${st.texte}`}`);
+    }
+    break;
+  }
+  if (trouve) {
+    const sd = await appel(`https://statistics.short.io/statistics/domain/${trouve.id}?period=today&tz=${encodeURIComponent(cfg.fuseau)}`);
+    lignes.push(`• Statistiques du domaine : ${sd.status === 200 ? '✅ OK' : `❌ ${sd.status} ${sd.texte}`}`);
+  }
+  return lignes.join('\n');
 }
 
 // periode : 'today' (aujourd'hui), 'yesterday' (hier) ou 'total' (depuis la création), dans le fuseau du bot,
@@ -2040,6 +2083,7 @@ client.once('clientReady', async () => {
   console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
   demarrerTelegram().catch((e) => console.error('Telegram :', e.message)); // tourne en continu, en parallèle
   programmerRappelsDePosts();
+  diagnosticShortio().then((t) => t && log(t)).catch((e) => console.error('Diagnostic Short.io :', e.message));
 
   // Bilan complet des liens de posts de la veille dans #bot-admin (après la dernière demande de lien)
   if (cfg.heuresPosts.length) {
