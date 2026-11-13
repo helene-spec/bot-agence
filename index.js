@@ -689,7 +689,10 @@ function abonnesDuVA(cle, jour) {
 }
 
 // ---------- Statistiques de clics Short.io (bilan dans #daily-stat et commande /stats) ----------
-// API officielle : POST https://statistics.short.io/statistics/link/{id} renvoie totalClicks (tous les clics)
+// Adresse des statistiques : api-v2.short.io. L'ancienne (statistics.short.io) répond 404 sans texte pour ce compte
+// (constaté avec /test-shortio le 13/11/2026), alors que api-v2 renvoie les mêmes chiffres.
+const HOTE_STATS = 'https://api-v2.short.io';
+// API officielle : POST {HOTE_STATS}/statistics/link/{id} renvoie totalClicks (tous les clics)
 // et humanClicks (clics humains). Avec le filtre include { human: true, countries: [...] }, on obtient les
 // clics humains des pays éligibles, et leur répartition par pays. Clics de bots = totalClicks − humanClicks.
 const idsShortio = new Map(); // lien court -> identifiant Short.io du lien
@@ -760,7 +763,7 @@ async function statsShortio(lien, corps) {
 async function statsParDomaine(lien, corps) {
   const domaine = await idDomaine();
   const chemin = new URL(lien).pathname;
-  const r = await fetch(`https://statistics.short.io/statistics/domain/${domaine}`, {
+  const r = await fetch(`${HOTE_STATS}/statistics/domain/${domaine}`, {
     method: 'POST',
     headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ tz: cfg.fuseau, ...corps, include: { ...(corps.include || {}), paths: [chemin] } }),
@@ -782,7 +785,7 @@ async function statsParLien(lien, corps) {
   for (const k of ['period', 'startDate', 'endDate', 'skipTops']) if (corps[k] !== undefined) params.set(k, String(corps[k]));
   const essais = [];
   for (const id of ids) {
-    const url = `https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`;
+    const url = `${HOTE_STATS}/statistics/link/${encodeURIComponent(id)}`;
     const post = { id, nom: 'POST', url, options: { method: 'POST', body: JSON.stringify({ tz: cfg.fuseau, ...corps }) } };
     const get = { id, nom: 'GET', url: `${url}?${params}`, options: { method: 'GET' } };
     if (corps.include) essais.push(post);
@@ -835,13 +838,13 @@ async function diagnosticShortio() {
     if (exp.status !== 200) { lignes.push(`• Lecture du lien ${info.lien} : ❌ ${exp.status} ${exp.texte}`); break; }
     lignes.push(`• Lien testé : ${info.lien} (idString \`${exp.json.idString}\`, id \`${exp.json.id}\`, domaine du lien n° ${exp.json.DomainId})`);
     for (const id of [...new Set([exp.json.idString, exp.json.id].filter(Boolean).map(String))]) {
-      const st = await appel(`https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ period: 'today', tz: cfg.fuseau, skipTops: true }) });
+      const st = await appel(`${HOTE_STATS}/statistics/link/${encodeURIComponent(id)}`, { method: 'POST', body: JSON.stringify({ period: 'today', tz: cfg.fuseau, skipTops: true }) });
       lignes.push(`• Statistiques avec \`${id}\` : ${st.status === 200 ? `✅ OK (${st.json?.totalClicks ?? '?'} clics aujourd’hui)` : `❌ ${st.status} ${st.texte}`}`);
     }
     break;
   }
   if (trouve) {
-    const sd = await appel(`https://statistics.short.io/statistics/domain/${trouve.id}?period=today&tz=${encodeURIComponent(cfg.fuseau)}`);
+    const sd = await appel(`${HOTE_STATS}/statistics/domain/${trouve.id}?period=today&tz=${encodeURIComponent(cfg.fuseau)}`);
     lignes.push(`• Statistiques du domaine : ${sd.status === 200 ? '✅ OK' : `❌ ${sd.status} ${sd.texte}`}`);
   }
   return lignes.join('\n');
@@ -903,15 +906,19 @@ async function testShortio() {
       const u = `${hote}/statistics/link/${encodeURIComponent(id)}?period=total&tz=${encodeURIComponent(cfg.fuseau)}`;
       ligne('GET', u, await appel('GET', u));
     }
-    const u = `https://statistics.short.io/statistics/link/${encodeURIComponent(id)}`;
-    ligne('POST', u, await appel('POST', u, { period: 'total', tz: cfg.fuseau }), { period: 'total' });
+    for (const hote of ['https://statistics.short.io', 'https://api-v2.short.io']) {
+      const u = `${hote}/statistics/link/${encodeURIComponent(id)}`;
+      ligne('POST', u, await appel('POST', u, { period: 'total', tz: cfg.fuseau }), { period: 'total' });
+    }
   }
   for (const hote of ['https://statistics.short.io', 'https://api-v2.short.io']) {
     const u = `${hote}/statistics/domain/${d.id}`;
     ligne('POST', u, await appel('POST', u, { period: 'total', tz: cfg.fuseau, skipTops: true }), { period: 'total' });
   }
-  const u = `https://statistics.short.io/statistics/domain/${d.id}/last_clicks`;
-  ligne('POST', u, await appel('POST', u, { period: 'last7', limit: 2 }), { period: 'last7', limit: 2 });
+  for (const hote of ['https://statistics.short.io', 'https://api-v2.short.io']) {
+    const u = `${hote}/statistics/domain/${d.id}/last_clicks`;
+    ligne('POST', u, await appel('POST', u, { period: 'last7', limit: 2 }), { period: 'last7', limit: 2 });
+  }
   return L.join('\n');
 }
 
@@ -1235,7 +1242,7 @@ async function telechargerClics(corpsPeriode) {
   const clics = new Map();
   let avant = null;
   for (let page = 0; page < 50; page++) {
-    const r = await fetch(`https://statistics.short.io/statistics/domain/${domaine}/last_clicks`, {
+    const r = await fetch(`${HOTE_STATS}/statistics/domain/${domaine}/last_clicks`, {
       method: 'POST',
       headers: { authorization: cfg.shortioKey, 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify({ tz: cfg.fuseau, ...corpsPeriode, limit: 1000, ...(avant && { beforeDate: avant }) }),
