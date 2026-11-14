@@ -50,6 +50,7 @@ const cfg = {
   nomModele: (process.env.NOM_MODELE || '').trim(),
   lienDestination: process.env.LIEN_DESTINATION,
   heureStats: process.env.HEURE_STATS || '00:05',
+  heureDailyStat: process.env.HEURE_DAILY_STAT || '23:30', // daily stat de la journée en cours dans #daily-stat
   paysEligibles: (process.env.PAYS_ELIGIBLES || 'US,CA,GB,FR,CH').split(/[\s,;]+/)
     .map((p) => p.trim().toUpperCase()).filter((p) => /^[A-Z]{2}$/.test(p)),
   prixParClic: prixLu(process.env.PRIX_PAR_CLIC, 0.04),
@@ -1490,9 +1491,10 @@ function decouperMessage(texte, max = 1900) {
 
 // periode : 'yesterday' (bilan automatique : journée complète d'hier) ou 'today' (journée en cours)
 // avecAbonnes : affiche les abonnés Telegram (seulement pour les admins : /stats, jamais dans #daily-stat)
-async function bilanClics(periode = 'today', { avecAbonnes = false } = {}) {
+async function bilanClics(periode = 'today', { avecAbonnes = false, finDeJournee = false } = {}) {
   const jour = periode === 'yesterday' ? dateEnDecalage(-1) : dateEnDecalage(0);
-  const titre = `📊 **DAILY STAT — ${jour}**${periode === 'today' ? ' _(journée en cours)_' : ''}`;
+  const mention = periode !== 'today' ? '' : finDeJournee ? ` _(arrêté à ${heureLisible(cfg.heureDailyStat)})_` : ' _(journée en cours)_';
+  const titre = `📊 **DAILY STAT — ${jour}**${mention}`;
   if (!cfg.shortioKey) return `${titre}\n⚠️ Short.io n’est pas configuré (SHORTIO_API_KEY vide dans .env).`;
   const entrees = Object.entries(liensVA);
   if (!entrees.length) return `${titre}\n_Aucun VA n’a encore de lien personnel : il est créé la première fois qu’il clique sur « Je veux poster » ou « Reçois mon lien tracking »._`;
@@ -1636,10 +1638,10 @@ async function mesClics(member, choix, frais = false) {
   return { content: null, embeds: [embed], components: [actualiser] };
 }
 
-async function posterBilanClics(periode = 'yesterday') {
+async function posterBilanClics(periode = 'today') {
   if (!cfg.statsChannelId) return;
   const ch = await client.channels.fetch(cfg.statsChannelId);
-  for (const morceau of decouperMessage(await bilanClics(periode))) await ch.send({ content: morceau, allowedMentions: { parse: [] } });
+  for (const morceau of decouperMessage(await bilanClics(periode, { finDeJournee: true }))) await ch.send({ content: morceau, allowedMentions: { parse: [] } });
   if (cfg.telegramToken) await log(bilanAbonnes(periode === 'yesterday' ? dateEnDecalage(-1) : dateEnDecalage(0)));
 }
 
@@ -2345,13 +2347,13 @@ client.once('clientReady', async () => {
     try { await log(await envoyerBilan(true)); } catch (e) { console.error('Bilan :', e.message); }
   }, { timezone: cfg.fuseau });
 
-  // Bilan des clics (et abonnés) de la veille dans #daily-stat, juste après minuit par défaut
+  // Bilan des clics (et abonnés) de la journée dans #daily-stat, à 23h30 par défaut (HEURE_DAILY_STAT)
   if (cfg.statsChannelId) {
-    const [hS, mS] = cfg.heureStats.split(':');
+    const [hS, mS] = cfg.heureDailyStat.split(':');
     cron.schedule(`${parseInt(mS, 10)} ${parseInt(hS, 10)} * * *`, async () => {
-      try { await posterBilanClics('yesterday'); } catch (e) { console.error('Bilan des clics :', e.message); }
+      try { await posterBilanClics('today'); } catch (e) { console.error('Bilan des clics :', e.message); }
     }, { timezone: cfg.fuseau });
-    console.log(`📈 Daily stat (journée d’hier) à ${cfg.heureStats} dans le salon STATS_CHANNEL_ID — ${cfg.prixParClic} $ par clic éligible, pays : ${cfg.paysEligibles.join(', ')}`);
+    console.log(`📈 Daily stat (journée en cours) à ${cfg.heureDailyStat} dans le salon STATS_CHANNEL_ID — ${cfg.prixParClic} $ par clic éligible, pays : ${cfg.paysEligibles.join(', ')}`);
   } else {
     console.log('ℹ️ STATS_CHANNEL_ID vide : pas de bilan automatique des clics (la commande /stats marche quand même)');
   }

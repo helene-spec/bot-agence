@@ -213,11 +213,12 @@ Ajoute dans `.env` l’identifiant du salon `#daily-stat` (clic droit sur le sal
 ```
 STATS_CHANNEL_ID=identifiant_du_salon_daily-stat
 ```
-Chaque nuit à **00:05**, le bot y poste le bilan de **la journée d’hier**, un bloc par VA : clics humains, clics éligibles (clics humains venant des pays payés), clics non éligibles, **montant** (clics éligibles × prix par clic), pays éligibles, et le total depuis la création. Les VA sont classés du plus gros montant au plus petit. Les clics de bots ne sont jamais comptés comme éligibles. La commande **`/stats`** (admins) affiche ce bilan à tout moment (aujourd’hui ou hier), visible par toi seule.
+Chaque soir à **23:30**, le bot y poste le bilan de **la journée en cours** (clics de 00:00 à 23:30), un bloc par VA : clics humains, clics éligibles (clics humains venant des pays payés), clics non éligibles, **montant** (clics éligibles × prix par clic), pays éligibles, et le total depuis la création. Les VA sont classés du plus gros montant au plus petit. Les clics de bots ne sont jamais comptés comme éligibles. La commande **`/stats`** (admins) affiche ce bilan à tout moment (aujourd’hui ou hier), visible par toi seule.
 
 Réglages facultatifs dans `.env` (valeurs par défaut ci-dessous) :
 ```
-HEURE_STATS=00:05
+HEURE_DAILY_STAT=23:30            (heure du daily stat de la journée dans #daily-stat)
+HEURE_STATS=00:05                 (bilan des posts de la veille et contrôle du parrainage)
 PAYS_ELIGIBLES=US,CA,GB,FR,CH     (codes pays à 2 lettres, séparés par des virgules)
 PRIX_PAR_CLIC=0.04                (250 clics = 10 $)
 ```
