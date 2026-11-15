@@ -1521,6 +1521,23 @@ async function bilanClics(periode = 'today', { avecAbonnes = false, finDeJournee
 
   const avecTelegram = avecAbonnes && Boolean(cfg.telegramToken);
   const ok = resultats.filter((r) => !r.erreur).sort((a, b) => b.j.eligibles - a.j.eligibles || b.j.humains - a.j.humains);
+  // Format simple pour #daily-stat (posté à 23h30) : les lignes essentielles par VA
+  if (finDeJournee) {
+    const paysSimple = (p) => p.replace(/^(.*) \(([A-Z]{2})\) : (\d+)$/, '$1 (`$2`) : **$3**');
+    const blocsSimples = ok.map(({ info, j }) => [
+      `👤 **${info.nom}**`,
+      `🔗 \`${new URL(info.lien).pathname}\``,
+      `👥 Clics humains : **${j.humains}**`,
+      `✅ Clics éligibles : **${j.eligibles}**`,
+      `❌ Clics non éligibles : **${j.nonEligibles}**`,
+      `💰 Montant : **${montant(j.eligibles)}**`,
+      ...(j.pays.length ? [`🌍 Pays éligibles : ${j.pays.map(paysSimple).join(', ')}`] : []),
+    ].join('\n'));
+    for (const r of resultats.filter((x) => x.erreur)) blocsSimples.push(`👤 **${r.info.nom}**\n❓ statistiques indisponibles pour le moment`);
+    const total = ok.reduce((t, r) => t + r.j.eligibles, 0);
+    return [`📊 **DAILY STAT - ${jour}**`, ...blocsSimples, `💵 **Total : ${total} clics éligibles · ${montant(total)}**`].join('\n\n');
+  }
+
   const blocs = ok.map(({ cle, info, marche, j, d }) => {
     const lignes = [
       `👤 **${info.nom}**`,
