@@ -256,7 +256,15 @@ async function listerDossier(dossierId) {
     .filter((f) => EXTENSIONS_VIDEO.test(f.name)); // les sous-dossiers et les images sont ignorés
 }
 
-// Vidéos d'un dossier Drive pas encore données (ni mises de côté)
+// Une vidéo Drive qui n'a pas pu être téléchargée est mise de côté quelques heures seulement,
+// puis reproposée (souvent une erreur passagère de Google) : le stock ne se vide jamais.
+const DUREE_MISE_DE_COTE = 6 * 3_600_000;
+function misDeCote(idFichier) {
+  const d = driveDistribuees[idFichier];
+  return !!d?.erreur && Date.now() - (Date.parse(d.date) || 0) < DUREE_MISE_DE_COTE;
+}
+
+// Vidéos d'un dossier Drive (celles mises de côté sont marquées misDeCote)
 const dernieresAlertesDrive = new Map(); // id du dossier -> moment de la dernière alerte
 async function videosDuDossier(dossierId, { legende = '', lienMessage = null } = {}) {
   let fichiers;
@@ -270,7 +278,7 @@ async function videosDuDossier(dossierId, { legende = '', lienMessage = null } =
     }
     return [];
   }
-  return fichiers.filter((f) => !driveDistribuees[f.id]?.erreur).map((f) => {
+  return fichiers.map((f) => {
     const page = `https://drive.google.com/file/d/${f.id}/view`;
     return {
       cle: `drive:${f.id}`,
@@ -281,10 +289,11 @@ async function videosDuDossier(dossierId, { legende = '', lienMessage = null } =
       estLien: true,
       legende: (f.description || '').trim() || legende,
       origine: `📁 « ${f.name} » (<${page}>)${lienMessage ? `, dossier posté ici : ${lienMessage}` : ''}`,
-      apresErreur: 'Elle est mise de côté et ne sera plus proposée.',
-      dejaDonnee: !!driveDistribuees[f.id], // donnée avant l'historique des envois
+      apresErreur: 'Elle est mise de côté 6 h, puis reproposée automatiquement.',
+      misDeCote: misDeCote(f.id),
+      dejaDonnee: !!driveDistribuees[f.id] && !driveDistribuees[f.id].erreur, // donnée avant l'historique des envois
       prendre: async () => {},              // elle reste disponible pour les autres VA
-      // Vidéo illisible : on la met de côté pour qu'elle ne bloque pas les suivantes
+      // Vidéo illisible : on la met de côté quelques heures pour qu'elle ne bloque pas les suivantes
       remettre: () => {
         driveDistribuees[f.id] = { nom: f.name, erreur: true, date: new Date().toISOString() };
         return sauverDriveDistribuees();
@@ -327,7 +336,10 @@ async function videosDisponibles() {
     cfg.driveDossierId ? videosDuDossier(cfg.driveDossierId) : [],
   ]);
   const vues = new Set();
-  return [...discord, ...drive].filter((v) => !vues.has(v.cle) && vues.add(v.cle));
+  const toutes = [...discord, ...drive].filter((v) => !vues.has(v.cle) && vues.add(v.cle));
+  // Si tout est mis de côté, on retente quand même plutôt que de dire « plus de vidéo »
+  const utilisables = toutes.filter((v) => !v.misDeCote);
+  return utilisables.length ? utilisables : toutes;
 }
 
 // ---------- Lien Short.io personnel de chaque VA (un seul par VA, tous marchés confondus, toujours le même) ----------
@@ -2418,7 +2430,7 @@ client.once('clientReady', async () => {
 
   if (cfg.driveDossierId) {
     try {
-      const restantes = (await listerDossier(cfg.driveDossierId)).filter((f) => !driveDistribuees[f.id]);
+      const restantes = (await listerDossier(cfg.driveDossierId)).filter((f) => !misDeCote(f.id));
       console.log(`📁 Google Drive : ${restantes.length} vidéo(s) du dossier GDRIVE_DOSSIER à distribuer`);
     } catch (e) {
       console.error(`⚠️ Google Drive inaccessible : ${e.message}`);
@@ -2983,7 +2995,9 @@ client.on('interactionCreate', async (interaction) => {
         // Au plus une alerte par VA et par jour
         if (restant <= cfg.alerteStock && !alertesStock.has(interaction.user.id)) {
           alertesStock.add(interaction.user.id);
-          await log(`⚠️ <@&${cfg.adminRoleId}> Stock bas : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ajoute des vidéos dans #videos-stock, sinon il recevra des vidéos qu’il a déjà eues.`);
+          await log(restant === 0
+            ? `🔁 ${interaction.user} a reçu toutes les vidéos du stock : la distribution recommence depuis le début pour lui (nouvelles copies nettoyées). Ajoute des vidéos dans #videos-stock si tu veux de la nouveauté.`
+            : `⚠️ <@&${cfg.adminRoleId}> Stock bas : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ensuite la distribution recommencera depuis le début pour lui.`);
         }
         return await interaction.editReply(reponse);
       } finally {
