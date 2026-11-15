@@ -1491,7 +1491,22 @@ function decouperMessage(texte, max = 1900) {
 
 // periode : 'yesterday' (bilan automatique : journée complète d'hier) ou 'today' (journée en cours)
 // avecAbonnes : affiche les abonnés Telegram (seulement pour les admins : /stats, jamais dans #daily-stat)
-async function bilanClics(periode = 'today', { avecAbonnes = false, finDeJournee = false } = {}) {
+// Bloc « TOTAL GLOBAL » en bas du daily stat : somme des VA dont les statistiques ont répondu
+function totalGlobal(ok) {
+  const somme = (champ) => ok.reduce((t, r) => t + (Number(r.j[champ]) || 0), 0);
+  const eligibles = somme('eligibles');
+  return [
+    '────────────────────',
+    '📊 **TOTAL GLOBAL**',
+    '',
+    `👥 Clics humains : **${somme('humains')}**`,
+    `✅ Clics éligibles : **${eligibles}**`,
+    `❌ Clics non éligibles : **${somme('nonEligibles')}**`,
+    `💰 Total à payer : **${montant(eligibles)}**`,
+  ].join('\n');
+}
+
+async function bilanClics(periode = 'today',{ avecAbonnes = false, finDeJournee = false } = {}) {
   const jour = periode === 'yesterday' ? dateEnDecalage(-1) : dateEnDecalage(0);
   const mention = periode !== 'today' ? '' : finDeJournee ? ` _(arrêté à ${heureLisible(cfg.heureDailyStat)})_` : ' _(journée en cours)_';
   const titre = `📊 **DAILY STAT — ${jour}**${mention}`;
@@ -1533,9 +1548,12 @@ async function bilanClics(periode = 'today', { avecAbonnes = false, finDeJournee
       `💰 Montant : **${montant(j.eligibles)}**`,
       ...(j.pays.length ? [`🌍 Pays éligibles : ${j.pays.map(paysSimple).join(', ')}`] : []),
     ].join('\n'));
-    for (const r of resultats.filter((x) => x.erreur)) blocsSimples.push(`👤 **${r.info.nom}**\n❓ statistiques indisponibles pour le moment`);
-    const total = ok.reduce((t, r) => t + r.j.eligibles, 0);
-    return [`📊 **DAILY STAT - ${jour}**`, ...blocsSimples, `💵 **Total : ${total} clics éligibles · ${montant(total)}**`].join('\n\n');
+    for (const r of resultats.filter((x) => x.erreur)) {
+      let chemin = '';
+      try { chemin = `\n🔗 \`${new URL(r.info.lien).pathname}\``; } catch {}
+      blocsSimples.push(`👤 **${r.info.nom}**${chemin}\n⚠️ Erreur de récupération des statistiques.`);
+    }
+    return [`📊 **DAILY STAT - ${jour}**`, ...blocsSimples, totalGlobal(ok)].join('\n\n');
   }
 
   const blocs = ok.map(({ cle, info, marche, j, d }) => {
@@ -1556,9 +1574,8 @@ async function bilanClics(periode = 'today', { avecAbonnes = false, finDeJournee
   });
   for (const r of resultats.filter((x) => x.erreur)) blocs.push(`👤 **${r.info.nom}**\n❓ ${r.erreur}`);
 
-  const totalEligibles = ok.reduce((s, r) => s + r.j.eligibles, 0);
   const pied = [
-    `💵 **Total : ${totalEligibles} clics éligibles · ${montant(totalEligibles)}**`,
+    totalGlobal(ok),
     `_Tarif : ${montant(1).replace('$', '')} $ par clic éligible (250 clics = ${montant(250)}). Pays éligibles : ${cfg.paysEligibles.join(', ') || 'aucun'}.` +
       ' Seuls les clics humains comptent, d’après Short.io (les clics de bots ne sont jamais payés), moins les faux clics repérés par le radar._',
   ].join('\n');
