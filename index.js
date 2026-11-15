@@ -1551,13 +1551,7 @@ async function bilanClics(periode = 'today', { avecAbonnes = false, finDeJournee
     if (j.pays.length) lignes.push(`🌍 Pays éligibles : ${j.pays.join(', ')}`);
     if (j.nonFiltre) lignes.push('⚠️ **Total NON filtré** (offre Free de Short.io) : robots et pays non payés inclus');
     else if (j.retires === null) lignes.push('⚠️ Radar des faux clics indisponible : clics non contrôlés');
-    if (avecTelegram) {
-      const s = abonnesDuVA(cle, jour);
-      lignes.push(`📲 Nouveaux abonnés : **${s.nouveaux}**${s.partis ? ` (partis : ${s.partis})` : ''}`);
-    }
-    const totalAbonnes = avecTelegram ? ` · ${abonnesDuVA(cle, null).nouveaux} abonnés` : '';
-    lignes.push(`📅 _Depuis la création : ${d.eligibles} clics éligibles · ${montant(d.eligibles)}${totalAbonnes}_`);
-    if (beaucoupDeBots(j)) lignes.push(`⚠️ Beaucoup de clics de bots : ${j.bots} bots pour ${j.humains} humains`);
+    // Pas de lignes « Nouveaux abonnés », « Depuis la création » ni « Beaucoup de clics de bots » (demandé)
     return lignes.join('\n');
   });
   for (const r of resultats.filter((x) => x.erreur)) blocs.push(`👤 **${r.info.nom}**\n❓ ${r.erreur}`);
@@ -1566,8 +1560,7 @@ async function bilanClics(periode = 'today', { avecAbonnes = false, finDeJournee
   const pied = [
     `💵 **Total : ${totalEligibles} clics éligibles · ${montant(totalEligibles)}**`,
     `_Tarif : ${montant(1).replace('$', '')} $ par clic éligible (250 clics = ${montant(250)}). Pays éligibles : ${cfg.paysEligibles.join(', ') || 'aucun'}.` +
-      ' Seuls les clics humains comptent, d’après Short.io (les clics de bots ne sont jamais payés), moins les faux clics repérés par le radar.' +
-      (periode === 'today' ? ' Le total « depuis la création » peut avoir quelques heures de retard.' : '') + '_',
+      ' Seuls les clics humains comptent, d’après Short.io (les clics de bots ne sont jamais payés), moins les faux clics repérés par le radar._',
   ].join('\n');
   return [titre, ...blocs, pied].join('\n\n');
 }
