@@ -215,7 +215,7 @@ STATS_CHANNEL_ID=identifiant_du_salon_daily-stat
 ```
 Chaque soir à **23:30**, le bot y poste le bilan de **la journée en cours** (clics de 00:00 à 23:30), un bloc par VA : clics humains, clics éligibles (clics humains venant des pays payés), clics non éligibles, **montant** (clics éligibles × prix par clic), pays éligibles, et le total depuis la création. Les VA sont classés du plus gros montant au plus petit. Les clics de bots ne sont jamais comptés comme éligibles. La commande **`/stats`** (admins) affiche ce bilan à tout moment (aujourd’hui ou hier), visible par toi seule.
 
-**Stat de la semaine** : chaque **lundi à 09:00** (`HEURE_STAT_SEMAINE`), le bot poste dans `#bot-admin` la stat de la semaine passée (lundi → dimanche) de chaque VA, avec le TOTAL GLOBAL. La commande **`/stats-va`** (admins) affiche à tout moment le total d’un VA (option `va`) ou de tous : cette semaine, semaine passée, il y a 2 semaines, aujourd’hui, hier, ce mois-ci, mois dernier ou depuis la création.
+**Stat de la semaine** : chaque **lundi à 09:00** (`HEURE_STAT_SEMAINE`), le bot poste dans `#bot-admin` la stat de la semaine passée (lundi → dimanche) de chaque VA, avec le TOTAL GLOBAL. Il sépare les VA **à payer** (au moins **100 clics éligibles** sur la semaine, réglable avec `SEUIL_PAIEMENT`) et ceux **pas payés** (avec le nombre de clics qui leur manque) ; le « Total à payer » ne compte que les VA à payer. La commande **`/stats-va`** (admins) affiche à tout moment le total d’un VA (option `va`) ou de tous : cette semaine, semaine passée, il y a 2 semaines, aujourd’hui, hier, ce mois-ci, mois dernier ou depuis la création.
 
 Réglages facultatifs dans `.env` (valeurs par défaut ci-dessous) :
 ```
