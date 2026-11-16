@@ -51,6 +51,7 @@ const cfg = {
   lienDestination: process.env.LIEN_DESTINATION,
   heureStats: process.env.HEURE_STATS || '00:05',
   heureDailyStat: process.env.HEURE_DAILY_STAT || '23:30', // daily stat de la journée en cours dans #daily-stat
+  heureStatSemaine: process.env.HEURE_STAT_SEMAINE || '09:00', // le lundi : stat de la semaine passée dans #bot-admin
   paysEligibles: (process.env.PAYS_ELIGIBLES || 'US,CA,GB,FR,CH').split(/[\s,;]+/)
     .map((p) => p.trim().toUpperCase()).filter((p) => /^[A-Z]{2}$/.test(p)),
   prixParClic: prixLu(process.env.PRIX_PAR_CLIC, 0.04),
@@ -1677,6 +1678,74 @@ async function mesClics(member, choix, frais = false) {
   return { content: null, embeds: [embed], components: [actualiser] };
 }
 
+// ---------- Stat d'une période (semaine, mois…) par VA, pour les admins (#bot-admin le lundi et /stats-va) ----------
+const CHOIX_PERIODE_ADMIN = [
+  { name: 'Cette semaine (lundi → aujourd’hui)', value: 'cycle' },
+  { name: 'Semaine passée (lundi → dimanche)', value: 'dernier' },
+  { name: 'Il y a 2 semaines', value: 'avant-derniere' },
+  { name: 'Aujourd’hui', value: 'today' },
+  { name: 'Hier', value: 'yesterday' },
+  { name: 'Ce mois-ci', value: 'mois' },
+  { name: 'Mois dernier', value: 'mois-dernier' },
+  { name: 'Depuis la création', value: 'total' },
+];
+function periodeAdmin(choix) {
+  const auj = jourDecale(0);
+  const lundi = -auj.depuisLundi;
+  if (choix === 'avant-derniere') {
+    const d = jourDecale(lundi - 14);
+    const f = jourDecale(lundi - 8);
+    return { titre: `Il y a 2 semaines (lun. ${d.court} → dim. ${f.court})`, corps: { period: 'custom', startDate: d.ymd, endDate: jourDecale(lundi - 7).ymd } };
+  }
+  if (choix === 'mois' || choix === 'mois-dernier') {
+    const [a, m, j] = auj.ymd.split('-').map(Number);
+    const debut = new Date(Date.UTC(a, choix === 'mois' ? m - 1 : m - 2, 1));
+    const finExclue = choix === 'mois' ? new Date(Date.UTC(a, m - 1, j + 1)) : new Date(Date.UTC(a, m - 1, 1));
+    const nomMois = debut.toLocaleDateString('fr-FR', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+    return {
+      titre: choix === 'mois' ? `Ce mois-ci (${nomMois}, jusqu’à aujourd’hui)` : `Mois dernier (${nomMois})`,
+      corps: { period: 'custom', startDate: debut.toISOString().slice(0, 10), endDate: finExclue.toISOString().slice(0, 10) },
+    };
+  }
+  if (choix === 'total') return { titre: 'Depuis la création', corps: { period: 'total' } };
+  const p = periodeClics(choix);
+  if (choix === 'cycle') p.titre = p.titre.replace('Cycle actuel', 'Cette semaine');
+  if (choix === 'dernier') p.titre = p.titre.replace('Dernier cycle payé', 'Semaine passée');
+  return p;
+}
+
+// Stat de chaque VA (ou d'un seul : idVA) sur la période, au format du daily stat, avec le TOTAL GLOBAL
+async function statPeriode(choix, idVA = null) {
+  const p = periodeAdmin(choix);
+  const titre = `📅 **STAT — ${p.titre}**`;
+  if (!cfg.shortioKey) return `${titre}\n⚠️ Short.io n’est pas configuré (SHORTIO_API_KEY vide).`;
+  const entrees = Object.entries(liensVA).filter(([cle]) => !idVA || cle.startsWith(`${idVA}:`));
+  if (!entrees.length) return `${titre}\n_${idVA ? 'Ce VA n’a pas encore de lien tracking.' : 'Aucun VA n’a encore de lien.'}_`;
+  const ok = [];
+  const erreurs = [];
+  for (const [, info] of entrees) { // un lien après l'autre, pour ne pas surcharger l'API
+    try { ok.push({ info, j: await chiffresDuLien(info.lien, p.corps) }); } catch (e) {
+      console.error(`Stat période (${info.lien}) :`, e.message);
+      erreurs.push(info);
+    }
+  }
+  ok.sort((a, b) => b.j.eligibles - a.j.eligibles || b.j.humains - a.j.humains);
+  const chemin = (lien) => { try { return new URL(lien).pathname; } catch { return lien; } };
+  const blocs = ok.map(({ info, j }) => [
+    `👤 **${info.nom}**`,
+    `🔗 \`${chemin(info.lien)}\``,
+    `👥 Clics humains : **${j.humains}**`,
+    `✅ Clics éligibles : **${j.eligibles}**`,
+    `❌ Clics non éligibles : **${j.nonEligibles}**`,
+    `💰 Montant : **${montant(j.eligibles)}**`,
+    ...(j.pays.length ? [`🌍 Pays éligibles : ${j.pays.join(', ')}`] : []),
+    ...(j.nonFiltre ? ['⚠️ Total non filtré (robots et pays non payés inclus)'] : []),
+  ].join('\n'));
+  for (const info of erreurs) blocs.push(`👤 **${info.nom}**\n🔗 \`${chemin(info.lien)}\`\n⚠️ Erreur de récupération des statistiques.`);
+  // Pour un seul VA, pas besoin du total global
+  return [titre, ...blocs, ...(idVA ? [] : [totalGlobal(ok)])].join('\n\n');
+}
+
 async function posterBilanClics(periode = 'today') {
   if (!cfg.statsChannelId) return;
   const ch = await client.channels.fetch(cfg.statsChannelId);
@@ -2337,6 +2406,11 @@ client.once('clientReady', async () => {
       .addStringOption((o) => o.setName('jour').setDescription('Par défaut : aujourd’hui')
         .addChoices({ name: 'Aujourd’hui (en cours)', value: 'today' }, { name: 'Hier (journée complète)', value: 'yesterday' }))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+    new SlashCommandBuilder().setName('stats-va')
+      .setDescription('Total des clics et du montant par VA : cette semaine, semaine passée, mois…')
+      .addStringOption((o) => o.setName('periode').setDescription('Par défaut : cette semaine').addChoices(...CHOIX_PERIODE_ADMIN))
+      .addUserOption((o) => o.setName('va').setDescription('Un seul VA (sinon : tous les VA)'))
+      .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('owner')
       .setDescription('Écrire dans ce salon au nom de « Owner », sans ton nom ni ta photo')
       .addStringOption((o) => o.setName('message').setDescription('Ton message (écris \\n pour aller à la ligne)').setMaxLength(2000))
@@ -2395,6 +2469,17 @@ client.once('clientReady', async () => {
     console.log(`📈 Daily stat (journée en cours) à ${cfg.heureDailyStat} dans le salon STATS_CHANNEL_ID — ${cfg.prixParClic} $ par clic éligible, pays : ${cfg.paysEligibles.join(', ')}`);
   } else {
     console.log('ℹ️ STATS_CHANNEL_ID vide : pas de bilan automatique des clics (la commande /stats marche quand même)');
+  }
+
+  // Chaque lundi : stat de la semaine passée (lundi → dimanche) de chaque VA dans #bot-admin
+  if (cfg.shortioKey) {
+    const [hW, mW] = cfg.heureStatSemaine.split(':');
+    cron.schedule(`${parseInt(mW, 10)} ${parseInt(hW, 10)} * * 1`, async () => {
+      try {
+        for (const morceau of decouperMessage(await statPeriode('dernier'))) await log(morceau);
+      } catch (e) { console.error('Stat de la semaine :', e.message); await log(`⚠️ Stat de la semaine impossible : ${e.message}`); }
+    }, { timezone: cfg.fuseau });
+    console.log(`📅 Stat de la semaine passée le lundi à ${cfg.heureStatSemaine} dans #bot-admin`);
   }
 
   // Parrainage : chaque nuit, note les filleuls qui ont atteint le seuil la veille (prime gagnée hier)
@@ -2737,6 +2822,18 @@ client.on('interactionCreate', async (interaction) => {
       if (nom === 'bilan') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         return interaction.editReply(await envoyerBilan(false));
+      }
+
+      if (nom === 'stats-va') {
+        if (!estAdmin(interaction.member)) {
+          return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
+        }
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const va = interaction.options.getUser('va');
+        const [premier, ...suite] = decouperMessage(await statPeriode(interaction.options.getString('periode') || 'cycle', va?.id || null));
+        await interaction.editReply({ content: premier, allowedMentions: { parse: [] } });
+        for (const morceau of suite) await interaction.followUp({ content: morceau, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        return;
       }
 
       if (nom === 'stats') {
