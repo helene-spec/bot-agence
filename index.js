@@ -2303,7 +2303,7 @@ const SIGNATURES_RAPPEL = [
 ];
 const DUREE_VIE_RAPPEL = 24 * 60 * 60 * 1000;
 
-// Supprime les rappels du bot de plus de 24 h dans les salons des VA (fait toutes les heures,
+// Supprime les rappels et les vidéos données par le bot, au bout de 24 h, dans les salons des VA (fait toutes les heures,
 // donc rien n'est perdu si le bot redémarre entre-temps)
 async function nettoyerAnciensRappels() {
   let supprimes = 0;
@@ -2313,7 +2313,8 @@ async function nettoyerAnciensRappels() {
     for (const msg of messages.values()) {
       if (msg.author.id !== client.user.id) continue;
       if (Date.now() - msg.createdTimestamp < DUREE_VIE_RAPPEL) continue;
-      if (!SIGNATURES_RAPPEL.some((s) => msg.content.includes(s))) continue;
+      const estVideoDonnee = msg.embeds.some((e) => e.title?.startsWith('🎬 Ta vidéo'));
+      if (!estVideoDonnee && !SIGNATURES_RAPPEL.some((s) => msg.content.includes(s))) continue;
       await msg.delete().then(() => supprimes++).catch((e) => console.error(`Suppression rappel (#${salon.name}) :`, e.message));
     }
   }
@@ -3129,7 +3130,8 @@ client.on('interactionCreate', async (interaction) => {
               : '⚠️ La vidéo n’a pas pu être nettoyée : voici l’originale. Télécharge-la avec le bouton ci-dessous, puis publie-la.\n') +
             (video.legende ? `\n📝 **Légende proposée :**\n${video.legende}\n` : '') +
             (lien ? `\n🔗 **Ton lien perso à mettre en bio / story (toujours le même) :** ${lien}` : '') +
-            '\n\n⚠️ Ce message disparaîtra : télécharge la vidéo maintenant.'
+            '\n\n📱 **Sur téléphone :** ouvre la vidéo, puis appuie longuement dessus (ou sur ⬇️) → **Enregistrer**.' +
+            '\n⏳ Ce message sera supprimé dans 24 h : télécharge la vidéo maintenant.'
           );
         const reponse = { content: null, embeds: [embed] };
         if (propre) {
@@ -3148,6 +3150,21 @@ client.on('interactionCreate', async (interaction) => {
           await log(restant === 0
             ? `🔁 ${interaction.user} a reçu toutes les vidéos du stock : la distribution recommence depuis le début pour lui (nouvelles copies nettoyées). Ajoute des vidéos dans #videos-stock si tu veux de la nouveauté.`
             : `⚠️ <@&${cfg.adminRoleId}> Stock bas : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ensuite la distribution recommencera depuis le début pour lui.`);
+        }
+        // Message « visible par toi seul » : sur téléphone, Discord n'y lit pas toujours la vidéo et ne permet pas
+        // de l'enregistrer. On l'envoie donc comme un message normal dans le salon privé du VA (supprimé après 24 h).
+        try {
+          const salons = await interaction.guild.channels.fetch();
+          const salonPrive = salons.find((s) => s?.topic === `accueil:${interaction.user.id}`);
+          if (salonPrive) {
+            await salonPrive.send({ ...reponse, content: `${interaction.user}`, allowedMentions: { users: [interaction.user.id] } });
+            return await interaction.editReply({
+              content: `✅ Ta vidéo est arrivée dans ton salon privé ${salonPrive} : ouvre-le pour la regarder et la télécharger.`,
+              embeds: [], components: [], files: [],
+            });
+          }
+        } catch (e) {
+          console.error('Vidéo dans le salon privé :', e.message);
         }
         return await interaction.editReply(reponse);
       } finally {
