@@ -2303,15 +2303,16 @@ const SIGNATURES_RAPPEL = [
 ];
 const DUREE_VIE_RAPPEL = 24 * 60 * 60 * 1000;
 
-// Vidéos données en message normal dans les salons de posting : supprimées au bout de 24 h (liste gardée
+// Vidéos données en message normal dans les salons de posting : supprimées au bout de 1 h (liste gardée
 // dans un fichier, pour que rien ne soit oublié si le bot redémarre)
+const DUREE_VIE_VIDEO = 60 * 60 * 1000; // 1 h
 const FICHIER_VIDEOS_A_EFFACER = path.join(DOSSIER_DONNEES, 'videos-a-effacer.json');
 const videosAEffacer = chargerJson(FICHIER_VIDEOS_A_EFFACER, []);
 async function effacerAnciennesVideos() {
   const restantes = [];
   let supprimees = 0;
   for (const v of videosAEffacer) {
-    if (Date.now() - v.date < DUREE_VIE_RAPPEL) { restantes.push(v); continue; }
+    if (Date.now() - v.date < DUREE_VIE_VIDEO) { restantes.push(v); continue; }
     try {
       const salon = await client.channels.fetch(v.salon);
       await salon.messages.delete(v.message);
@@ -2325,7 +2326,7 @@ async function effacerAnciennesVideos() {
     videosAEffacer.splice(0, videosAEffacer.length, ...restantes);
     await sauverJson(FICHIER_VIDEOS_A_EFFACER, videosAEffacer);
   }
-  if (supprimees) console.log(`🧹 ${supprimees} vidéo(s) de plus de 24 h supprimée(s)`);
+  if (supprimees) console.log(`🧹 ${supprimees} vidéo(s) de plus de 1 h supprimée(s)`);
 }
 
 // Supprime les rappels du bot de plus de 24 h dans les salons des VA (fait toutes les heures,
@@ -2348,6 +2349,9 @@ async function nettoyerAnciensRappels() {
 function programmerRappelsDePosts() {
   cron.schedule('5 * * * *', () => {
     nettoyerAnciensRappels().catch((e) => console.error('Nettoyage des rappels :', e.message));
+  }, { timezone: cfg.fuseau });
+  // Vidéos données : vérifié toutes les 5 minutes, pour qu'elles disparaissent environ 1 h après l'envoi
+  cron.schedule('*/5 * * * *', () => {
     effacerAnciennesVideos().catch((e) => console.error('Nettoyage des vidéos :', e.message));
   }, { timezone: cfg.fuseau });
   for (const heure of cfg.heuresPosts) {
@@ -3156,7 +3160,7 @@ client.on('interactionCreate', async (interaction) => {
             (video.legende ? `\n📝 **Légende proposée :**\n${video.legende}\n` : '') +
             (lien ? `\n🔗 **Ton lien perso à mettre en bio / story (toujours le même) :** ${lien}` : '') +
             '\n\n📱 **Sur téléphone :** ouvre la vidéo, puis appuie longuement dessus (ou sur ⬇️) → **Enregistrer**.' +
-            '\n⏳ Ce message sera supprimé dans 24 h : télécharge la vidéo maintenant.'
+            '\n⏳ Ce message sera supprimé dans 1 h : télécharge la vidéo maintenant.'
           );
         const reponse = { content: null, embeds: [embed] };
         if (propre) {
