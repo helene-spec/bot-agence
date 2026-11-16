@@ -1747,7 +1747,7 @@ async function statPeriode(choix, idVA = null) {
     `❌ Clics non éligibles : **${j.nonEligibles}**`,
     j.eligibles >= seuil
       ? `💰 Montant à payer : **${montant(j.eligibles)}**`
-      : `⏳ Pas payé : il manque **${seuil - j.eligibles}** clic(s) éligible(s) pour atteindre ${seuil}`,
+      : `💰 Montant : **${montant(j.eligibles)}** — ⏳ pas payé : il manque **${seuil - j.eligibles}** clic(s) éligible(s) pour atteindre ${seuil}`,
     ...(j.pays.length ? [`🌍 Pays éligibles : ${j.pays.join(', ')}`] : []),
     ...(j.nonFiltre ? ['⚠️ Total non filtré (robots et pays non payés inclus)'] : []),
   ].join('\n');
@@ -1765,10 +1765,11 @@ async function statPeriode(choix, idVA = null) {
     '────────────────────',
     `⏳ **PAS PAYÉS** _(moins de ${seuil} clics éligibles)_ — **${pasPayes.length}** VA`,
     pasPayes.length
-      ? pasPayes.map(({ info, j }) => `• **${info.nom}** (\`${chemin(info.lien)}\`) : ${j.eligibles} clic(s) éligible(s) · ${j.humains} humain(s) — il manque **${seuil - j.eligibles}**`).join('\n')
+      ? pasPayes.map(({ info, j }) => `• **${info.nom}** (\`${chemin(info.lien)}\`) : ${j.eligibles} clic(s) éligible(s) · ${j.humains} humain(s) · 💰 **${montant(j.eligibles)}** — il manque **${seuil - j.eligibles}**`).join('\n')
       : '_Aucun._',
     ...(erreurs.length ? ['⚠️ **Statistiques indisponibles** (à vérifier à la main)', ...erreurs.map(blocErreur)] : []),
-    totalGlobal(ok).replace(/💰 Total à payer : \*\*[^*]*\*\*/, `💰 Total à payer : **${montant(sommePayee)}** _(${aPayer.length} VA à ${seuil} clics éligibles ou plus)_`),
+    totalGlobal(ok).replace(/💰 Total à payer : \*\*[^*]*\*\*/, `💰 Total à payer : **${montant(sommePayee)}** _(${aPayer.length} VA à ${seuil} clics éligibles ou plus)_` +
+      `\n⏳ Montant non payé (sous le minimum) : **${montant(pasPayes.reduce((t, r) => t + r.j.eligibles, 0))}** _(${pasPayes.length} VA)_`),
   ];
   return parties.join('\n\n');
 }
