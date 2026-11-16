@@ -2303,7 +2303,32 @@ const SIGNATURES_RAPPEL = [
 ];
 const DUREE_VIE_RAPPEL = 24 * 60 * 60 * 1000;
 
-// Supprime les rappels et les vidéos données par le bot, au bout de 24 h, dans les salons des VA (fait toutes les heures,
+// Vidéos données en message normal dans les salons de posting : supprimées au bout de 24 h (liste gardée
+// dans un fichier, pour que rien ne soit oublié si le bot redémarre)
+const FICHIER_VIDEOS_A_EFFACER = path.join(DOSSIER_DONNEES, 'videos-a-effacer.json');
+const videosAEffacer = chargerJson(FICHIER_VIDEOS_A_EFFACER, []);
+async function effacerAnciennesVideos() {
+  const restantes = [];
+  let supprimees = 0;
+  for (const v of videosAEffacer) {
+    if (Date.now() - v.date < DUREE_VIE_RAPPEL) { restantes.push(v); continue; }
+    try {
+      const salon = await client.channels.fetch(v.salon);
+      await salon.messages.delete(v.message);
+      supprimees++;
+    } catch (e) {
+      // Déjà supprimée (10008) ou salon disparu (10003) : on l'oublie ; sinon on réessaiera dans une heure
+      if (![10003, 10008].includes(e.code)) { restantes.push(v); console.error('Suppression vidéo :', e.message); }
+    }
+  }
+  if (restantes.length !== videosAEffacer.length) {
+    videosAEffacer.splice(0, videosAEffacer.length, ...restantes);
+    await sauverJson(FICHIER_VIDEOS_A_EFFACER, videosAEffacer);
+  }
+  if (supprimees) console.log(`🧹 ${supprimees} vidéo(s) de plus de 24 h supprimée(s)`);
+}
+
+// Supprime les rappels du bot de plus de 24 h dans les salons des VA (fait toutes les heures,
 // donc rien n'est perdu si le bot redémarre entre-temps)
 async function nettoyerAnciensRappels() {
   let supprimes = 0;
@@ -2313,8 +2338,7 @@ async function nettoyerAnciensRappels() {
     for (const msg of messages.values()) {
       if (msg.author.id !== client.user.id) continue;
       if (Date.now() - msg.createdTimestamp < DUREE_VIE_RAPPEL) continue;
-      const estVideoDonnee = msg.embeds.some((e) => e.title?.startsWith('🎬 Ta vidéo'));
-      if (!estVideoDonnee && !SIGNATURES_RAPPEL.some((s) => msg.content.includes(s))) continue;
+      if (!SIGNATURES_RAPPEL.some((s) => msg.content.includes(s))) continue;
       await msg.delete().then(() => supprimes++).catch((e) => console.error(`Suppression rappel (#${salon.name}) :`, e.message));
     }
   }
@@ -2324,6 +2348,7 @@ async function nettoyerAnciensRappels() {
 function programmerRappelsDePosts() {
   cron.schedule('5 * * * *', () => {
     nettoyerAnciensRappels().catch((e) => console.error('Nettoyage des rappels :', e.message));
+    effacerAnciennesVideos().catch((e) => console.error('Nettoyage des vidéos :', e.message));
   }, { timezone: cfg.fuseau });
   for (const heure of cfg.heuresPosts) {
     const [h, m] = heure.split(':').map(Number);
@@ -3152,19 +3177,17 @@ client.on('interactionCreate', async (interaction) => {
             : `⚠️ <@&${cfg.adminRoleId}> Stock bas : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ensuite la distribution recommencera depuis le début pour lui.`);
         }
         // Message « visible par toi seul » : sur téléphone, Discord n'y lit pas toujours la vidéo et ne permet pas
-        // de l'enregistrer. On l'envoie donc comme un message normal dans le salon privé du VA (supprimé après 24 h).
+        // de l'enregistrer. On l'envoie donc comme un message normal dans ce salon (supprimé après 24 h).
         try {
-          const salons = await interaction.guild.channels.fetch();
-          const salonPrive = salons.find((s) => s?.topic === `accueil:${interaction.user.id}`);
-          if (salonPrive) {
-            await salonPrive.send({ ...reponse, content: `${interaction.user}`, allowedMentions: { users: [interaction.user.id] } });
-            return await interaction.editReply({
-              content: `✅ Ta vidéo est arrivée dans ton salon privé ${salonPrive} : ouvre-le pour la regarder et la télécharger.`,
-              embeds: [], components: [], files: [],
-            });
-          }
+          const msg = await interaction.channel.send({ ...reponse, content: `${interaction.user}`, allowedMentions: { users: [interaction.user.id] } });
+          videosAEffacer.push({ salon: msg.channelId, message: msg.id, date: Date.now() });
+          await sauverJson(FICHIER_VIDEOS_A_EFFACER, videosAEffacer);
+          return await interaction.editReply({
+            content: `✅ Ta vidéo est juste en dessous : ${msg.url}`,
+            embeds: [], components: [], files: [],
+          });
         } catch (e) {
-          console.error('Vidéo dans le salon privé :', e.message);
+          console.error('Vidéo dans le salon :', e.message);
         }
         return await interaction.editReply(reponse);
       } finally {
