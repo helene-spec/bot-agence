@@ -119,6 +119,10 @@ function avecVerrou(fn) {
 }
 
 // ---------- Outils ----------
+// Nom sans accents ni majuscules ni symboles, pour comparer (« Stacy ✨ » = « stacy »)
+function normaliserNom(texte) {
+  return String(texte || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 function estAdmin(member) {
   return member.roles.cache.has(cfg.adminRoleId) || member.permissions.has(PermissionFlagsBits.Administrator);
 }
@@ -2409,7 +2413,7 @@ client.once('clientReady', async () => {
     new SlashCommandBuilder().setName('stats-va')
       .setDescription('Total des clics et du montant par VA : cette semaine, semaine passée, mois…')
       .addStringOption((o) => o.setName('periode').setDescription('Par défaut : cette semaine').addChoices(...CHOIX_PERIODE_ADMIN))
-      .addUserOption((o) => o.setName('va').setDescription('Un seul VA (sinon : tous les VA)'))
+      .addStringOption((o) => o.setName('va').setDescription('Un seul VA (sinon : tous les VA)').setAutocomplete(true))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('owner')
       .setDescription('Écrire dans ce salon au nom de « Owner », sans ton nom ni ta photo')
@@ -2584,6 +2588,21 @@ client.on('inviteDelete', (inv) => { usagesInvitations.delete(inv.code); });
 // ---------- Commandes et boutons ----------
 client.on('interactionCreate', async (interaction) => {
   try {
+    // ===== /stats-va : liste de TOUS les VA qui ont un lien (la liste de Discord ne montre que
+    // les membres qui voient le salon, donc pas les VA dans #bot-admin) =====
+    if (interaction.isAutocomplete()) {
+      if (interaction.commandName !== 'stats-va' || !estAdmin(interaction.member)) return interaction.respond([]);
+      const tape = normaliserNom(interaction.options.getFocused());
+      const vus = new Set();
+      const choix = Object.entries(liensVA)
+        .map(([cle, info]) => ({ id: cle.split(':')[0], nom: String(info.nom || cle) }))
+        .filter((v) => !vus.has(v.id) && vus.add(v.id) && normaliserNom(v.nom).includes(tape))
+        .sort((a, b) => a.nom.localeCompare(b.nom, 'fr'))
+        .slice(0, 25)
+        .map((v) => ({ name: v.nom.slice(0, 100), value: v.id }));
+      return interaction.respond(choix);
+    }
+
     // ===== Commandes admin =====
     if (interaction.isChatInputCommand()) {
       const nom = interaction.commandName;
@@ -2829,8 +2848,18 @@ client.on('interactionCreate', async (interaction) => {
           return interaction.reply({ content: '⛔ Commande réservée aux admins.', flags: MessageFlags.Ephemeral });
         }
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const va = interaction.options.getUser('va');
-        const [premier, ...suite] = decouperMessage(await statPeriode(interaction.options.getString('periode') || 'cycle', va?.id || null));
+        // « va » = id Discord choisi dans la liste, ou un nom tapé à la main
+        const saisie = (interaction.options.getString('va') || '').trim();
+        let idVA = null;
+        if (saisie) {
+          const entrees = Object.entries(liensVA);
+          const trouve = entrees.find(([cle]) => cle.startsWith(`${saisie}:`))
+            || entrees.find(([, info]) => normaliserNom(info.nom) === normaliserNom(saisie))
+            || entrees.find(([, info]) => normaliserNom(info.nom).includes(normaliserNom(saisie)));
+          if (!trouve) return interaction.editReply(`😕 Aucun VA avec un lien ne correspond à « ${saisie} ». Choisis un nom dans la liste.`);
+          idVA = trouve[0].split(':')[0];
+        }
+        const [premier, ...suite] = decouperMessage(await statPeriode(interaction.options.getString('periode') || 'cycle', idVA));
         await interaction.editReply({ content: premier, allowedMentions: { parse: [] } });
         for (const morceau of suite) await interaction.followUp({ content: morceau, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
         return;
