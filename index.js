@@ -2305,7 +2305,8 @@ const DUREE_VIE_RAPPEL = 24 * 60 * 60 * 1000;
 
 // Vidéos données en message normal dans les salons de posting : supprimées au bout de 1 h (liste gardée
 // dans un fichier, pour que rien ne soit oublié si le bot redémarre)
-const DUREE_VIE_VIDEO = 60 * 60 * 1000; // 1 h
+const DUREE_VIE_VIDEO = 60 * 60 * 1000; // 1 h (anciennes vidéos postées en message normal)
+const DUREE_VIE_MESSAGE_VIDEO = 10 * 60 * 1000; // message « visible par toi seul » avec la vidéo : 10 min
 const FICHIER_VIDEOS_A_EFFACER = path.join(DOSSIER_DONNEES, 'videos-a-effacer.json');
 const videosAEffacer = chargerJson(FICHIER_VIDEOS_A_EFFACER, []);
 async function effacerAnciennesVideos() {
@@ -3159,8 +3160,9 @@ client.on('interactionCreate', async (interaction) => {
               : '⚠️ La vidéo n’a pas pu être nettoyée : voici l’originale. Télécharge-la avec le bouton ci-dessous, puis publie-la.\n') +
             (video.legende ? `\n📝 **Légende proposée :**\n${video.legende}\n` : '') +
             (lien ? `\n🔗 **Ton lien perso à mettre en bio / story (toujours le même) :** ${lien}` : '') +
-            '\n\n📱 **Sur téléphone :** ouvre la vidéo, puis appuie longuement dessus (ou sur ⬇️) → **Enregistrer**.' +
-            '\n⏳ Ce message sera supprimé dans 1 h : télécharge la vidéo maintenant.'
+            '\n\n📱 **Sur téléphone :** appuie sur le bouton **⬇️ Télécharger la vidéo** : elle s’ouvre dans ton navigateur, ' +
+            'appuie longuement dessus (ou sur le bouton de partage) → **Enregistrer la vidéo**.' +
+            '\n⏳ Ce message disparaît dans 10 min : télécharge la vidéo maintenant.'
           );
         const reponse = { content: null, embeds: [embed] };
         if (propre) {
@@ -3180,20 +3182,18 @@ client.on('interactionCreate', async (interaction) => {
             ? `🔁 ${interaction.user} a reçu toutes les vidéos du stock : la distribution recommence depuis le début pour lui (nouvelles copies nettoyées). Ajoute des vidéos dans #videos-stock si tu veux de la nouveauté.`
             : `⚠️ <@&${cfg.adminRoleId}> Stock bas : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ensuite la distribution recommencera depuis le début pour lui.`);
         }
-        // Message « visible par toi seul » : sur téléphone, Discord n'y lit pas toujours la vidéo et ne permet pas
-        // de l'enregistrer. On l'envoie donc comme un message normal dans ce salon (supprimé après 24 h).
-        try {
-          const msg = await interaction.channel.send({ ...reponse, content: `${interaction.user}`, allowedMentions: { users: [interaction.user.id] } });
-          videosAEffacer.push({ salon: msg.channelId, message: msg.id, date: Date.now() });
-          await sauverJson(FICHIER_VIDEOS_A_EFFACER, videosAEffacer);
-          return await interaction.editReply({
-            content: `✅ Ta vidéo est juste en dessous : ${msg.url}`,
-            embeds: [], components: [], files: [],
-          });
-        } catch (e) {
-          console.error('Vidéo dans le salon :', e.message);
+        // Message « visible par toi seul » (personne d'autre ne le voit), supprimé au bout de 10 min.
+        // Sur téléphone, Discord ne permet pas d'enregistrer une vidéo de ce type de message : on ajoute un bouton
+        // « Télécharger la vidéo » qui l'ouvre dans le navigateur, d'où on peut l'enregistrer.
+        const envoye = await interaction.editReply(reponse);
+        const fichierEnvoye = propre && envoye.attachments?.first();
+        if (fichierEnvoye) {
+          const boutonDl = new ButtonBuilder().setLabel('Télécharger la vidéo').setEmoji('⬇️').setStyle(ButtonStyle.Link).setURL(fichierEnvoye.url);
+          await interaction.editReply({ components: [new ActionRowBuilder().addComponents(boutonDl)] })
+            .catch((e) => console.error('Bouton de téléchargement :', e.message));
         }
-        return await interaction.editReply(reponse);
+        setTimeout(() => interaction.deleteReply().catch(() => {}), DUREE_VIE_MESSAGE_VIDEO);
+        return;
       } finally {
         await fs.promises.rm(dossier, { recursive: true, force: true }).catch(() => {});
       }
