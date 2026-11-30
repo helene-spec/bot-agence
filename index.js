@@ -1822,47 +1822,82 @@ async function statPeriode(choix, idVA = null) {
   const erreurs = [];
   for (const [cle, brut] of entrees) { // un lien après l'autre, pour ne pas surcharger l'API
     const info = { ...brut, nom: nomAvecModele(cle, brut) };
-    try { ok.push({ info, j: await chiffresDuLien(info.lien, p.corps) }); } catch (e) {
+    try { ok.push({ cle, brut, info, j: await chiffresDuLien(info.lien, p.corps) }); } catch (e) {
       console.error(`Stat période (${info.lien}) :`, e.message);
-      erreurs.push(info);
+      erreurs.push({ cle, info });
     }
   }
-  ok.sort((a, b) => b.j.eligibles - a.j.eligibles || b.j.humains - a.j.humains);
   const chemin = (lien) => { try { return new URL(lien).pathname; } catch { return lien; } };
+  const nomDuModele = (cle) => modeleNum(modeleDeCle(cle)).nom || `Modèle ${modeleDeCle(cle)}`;
   const seuil = cfg.seuilPaiement;
-  const aPayer = ok.filter((r) => r.j.eligibles >= seuil);
-  const pasPayes = ok.filter((r) => r.j.eligibles < seuil);
-  const bloc = ({ info, j }) => [
-    `👤 **${info.nom}**`,
-    `🔗 \`${chemin(info.lien)}\``,
-    `👥 Clics humains : **${j.humains}**`,
-    `✅ Clics éligibles : **${j.eligibles}**`,
-    `❌ Clics non éligibles : **${j.nonEligibles}**`,
-    j.eligibles >= seuil
-      ? `💰 Montant à payer : **${montant(j.eligibles)}**`
-      : `💰 Montant : **${montant(j.eligibles)}** — ⏳ pas payé : il manque **${seuil - j.eligibles}** clic(s) éligible(s) pour atteindre ${seuil}`,
-    ...(j.pays.length ? [`🌍 Pays éligibles : ${j.pays.join(', ')}`] : []),
-    ...(j.nonFiltre ? ['⚠️ Total non filtré (robots et pays non payés inclus)'] : []),
-  ].join('\n');
-  const blocErreur = (info) => `👤 **${info.nom}**\n🔗 \`${chemin(info.lien)}\`\n⚠️ Erreur de récupération des statistiques.`;
 
-  // Un seul VA : son bloc, avec « à payer » ou « pas payé »
-  if (idVA) return [titre, ...ok.map(bloc), ...erreurs.map(blocErreur)].join('\n\n');
+  // Le minimum de paiement compte par VA : on additionne ses liens de tous les modèles
+  const parVA = new Map(); // idDiscord -> { nom, liens, eligibles, humains, nonEligibles, incomplet }
+  for (const r of ok) {
+    const id = r.cle.split(':')[0];
+    const v = parVA.get(id) || { nom: r.brut.nom, liens: [], eligibles: 0, humains: 0, nonEligibles: 0, incomplet: false };
+    v.liens.push(r);
+    v.eligibles += r.j.eligibles;
+    v.humains += r.j.humains;
+    v.nonEligibles += r.j.nonEligibles;
+    parVA.set(id, v);
+  }
+  for (const { cle } of erreurs) { // un lien sans statistiques : le total du VA est peut-être incomplet
+    const v = parVA.get(cle.split(':')[0]);
+    if (v) v.incomplet = true;
+  }
+  const vas = [...parVA.values()].sort((a, b) => b.eligibles - a.eligibles || b.humains - a.humains);
+  const aPayer = vas.filter((v) => v.eligibles >= seuil);
+  const pasPayes = vas.filter((v) => v.eligibles < seuil);
 
-  // Tous les VA : d'abord ceux à payer (au moins SEUIL_PAIEMENT clics éligibles), puis les autres
-  const sommePayee = aPayer.reduce((t, r) => t + r.j.eligibles, 0);
+  const bloc = (v) => {
+    const lignes = [`👤 **${v.nom}**`];
+    if (v.liens.length === 1) {
+      const { cle, info, j } = v.liens[0];
+      lignes.push(
+        `🔗 \`${chemin(info.lien)}\`${plusieursModeles() ? ` — ${nomDuModele(cle)}` : ''}`,
+        `👥 Clics humains : **${j.humains}**`,
+        `✅ Clics éligibles : **${j.eligibles}**`,
+        `❌ Clics non éligibles : **${j.nonEligibles}**`,
+        ...(j.pays.length ? [`🌍 Pays éligibles : ${j.pays.join(', ')}`] : []),
+        ...(j.nonFiltre ? ['⚠️ Total non filtré (robots et pays non payés inclus)'] : []),
+      );
+    } else {
+      // Plusieurs modèles : une ligne par lien, puis le total qui sert au minimum de paiement
+      for (const { cle, info, j } of v.liens) {
+        lignes.push(`🔗 \`${chemin(info.lien)}\` — ${nomDuModele(cle)} : 👥 ${j.humains} humain(s) · ✅ **${j.eligibles}** éligible(s) · ❌ ${j.nonEligibles} non éligible(s)` +
+          `${j.pays.length ? ` · 🌍 ${j.pays.join(', ')}` : ''}${j.nonFiltre ? ' · ⚠️ non filtré' : ''}`);
+      }
+      lignes.push(`➕ **Total des ${v.liens.length} modèles** : 👥 **${v.humains}** humains · ✅ **${v.eligibles}** éligibles · ❌ **${v.nonEligibles}** non éligibles`);
+    }
+    lignes.push(v.eligibles >= seuil
+      ? `💰 Montant à payer : **${montant(v.eligibles)}**`
+      : `💰 Montant : **${montant(v.eligibles)}** — ⏳ pas payé : il manque **${seuil - v.eligibles}** clic(s) éligible(s) pour atteindre ${seuil}`);
+    if (v.incomplet) lignes.push('⚠️ Un de ses liens n’a pas répondu : total peut-être incomplet (voir plus bas).');
+    return lignes.join('\n');
+  };
+  // (info.nom contient déjà le nom du modèle quand il y en a plusieurs : « Junior — Lina Rose »)
+  const blocErreur = ({ info }) => `👤 **${info.nom}**\n🔗 \`${chemin(info.lien)}\`\n⚠️ Erreur de récupération des statistiques.`;
+
+  // Un seul VA : son bloc (tous modèles additionnés), avec « à payer » ou « pas payé »
+  if (idVA) return [titre, ...vas.map(bloc), ...erreurs.map(blocErreur)].join('\n\n');
+
+  // Tous les VA : d'abord ceux à payer (au moins SEUIL_PAIEMENT clics éligibles, tous modèles additionnés), puis les autres
+  const somme = (liste) => liste.reduce((t, v) => t + v.eligibles, 0);
+  const precision = plusieursModeles() ? ', tous modèles additionnés' : '';
   const parties = [
     titre,
-    `💰 **À PAYER** _(${seuil} clics éligibles ou plus)_ — **${aPayer.length}** VA`,
+    `💰 **À PAYER** _(${seuil} clics éligibles ou plus${precision})_ — **${aPayer.length}** VA`,
     ...(aPayer.length ? aPayer.map(bloc) : ['_Aucun VA n’a atteint le minimum._']),
     '────────────────────',
-    `⏳ **PAS PAYÉS** _(moins de ${seuil} clics éligibles)_ — **${pasPayes.length}** VA`,
+    `⏳ **PAS PAYÉS** _(moins de ${seuil} clics éligibles${precision})_ — **${pasPayes.length}** VA`,
     pasPayes.length
-      ? pasPayes.map(({ info, j }) => `• **${info.nom}** (\`${chemin(info.lien)}\`) : ${j.eligibles} clic(s) éligible(s) · ${j.humains} humain(s) · 💰 **${montant(j.eligibles)}** — il manque **${seuil - j.eligibles}**`).join('\n')
+      ? pasPayes.map((v) => `• **${v.nom}** (${v.liens.length > 1 ? `${v.liens.length} modèles` : `\`${chemin(v.liens[0].info.lien)}\``}) : ` +
+          `${v.eligibles} clic(s) éligible(s) · ${v.humains} humain(s) · 💰 **${montant(v.eligibles)}** — il manque **${seuil - v.eligibles}**${v.incomplet ? ' ⚠️' : ''}`).join('\n')
       : '_Aucun._',
     ...(erreurs.length ? ['⚠️ **Statistiques indisponibles** (à vérifier à la main)', ...erreurs.map(blocErreur)] : []),
-    totalGlobal(ok).replace(/💰 Total à payer : \*\*[^*]*\*\*/, `💰 Total à payer : **${montant(sommePayee)}** _(${aPayer.length} VA à ${seuil} clics éligibles ou plus)_` +
-      `\n⏳ Montant non payé (sous le minimum) : **${montant(pasPayes.reduce((t, r) => t + r.j.eligibles, 0))}** _(${pasPayes.length} VA)_`),
+    totalGlobal(ok).replace(/💰 Total à payer : \*\*[^*]*\*\*/, `💰 Total à payer : **${montant(somme(aPayer))}** _(${aPayer.length} VA à ${seuil} clics éligibles ou plus)_` +
+      `\n⏳ Montant non payé (sous le minimum) : **${montant(somme(pasPayes))}** _(${pasPayes.length} VA)_`),
   ];
   return parties.join('\n\n');
 }

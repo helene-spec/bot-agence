@@ -270,9 +270,11 @@ ce nom-là. Pour des liens au nom du modèle 2, ajoute un domaine dans Short.io 
 et dans son salon de liens `/installer-tracking` (marche **US**, modele **2**). Les anciens boutons du
 modèle 1 continuent de marcher sans rien changer.
 
-**3. Stats** : `#daily-stat`, `/stats`, `/stats-va` et le rapport du lundi affichent un bloc par lien,
-avec le nom du modèle (« Stacy — Prénom Nom »). Le minimum de paiement (`SEUIL_PAIEMENT`) compte pour
-chaque lien, donc pour chaque modèle séparément. Le radar des faux clics ne lit que le domaine du modèle 1.
+**3. Stats** : `#daily-stat` et `/stats` affichent un bloc par lien, avec le nom du modèle
+(« Stacy — Prénom Nom »). Dans `/stats-va` et le rapport du lundi, chaque VA a **un seul bloc** : une
+ligne par modèle, puis le **total des modèles**. Le minimum de paiement (`SEUIL_PAIEMENT`, 100 clics
+éligibles) se calcule sur ce **total, tous modèles additionnés** (60 clics modèle 1 + 50 clics modèle 2
+= 110 → payé). Le radar des faux clics ne lit que le domaine du modèle 1.
 
 ## 🎭 Rôle VA au clic sur « Je suis prêt, créer mon salon »
 Quand quelqu’un clique sur **« Je suis prêt, créer mon salon »** dans `#commence-ici`, il reçoit **le rôle VA** en même temps que son salon privé (même s’il avait déjà son salon). Rejoindre le serveur seul ne donne pas le rôle.
