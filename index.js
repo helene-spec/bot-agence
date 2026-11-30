@@ -3288,9 +3288,7 @@ client.on('interactionCreate', async (interaction) => {
         const dejaEue = !!dejaRecue(video, interaction.user.id);
         await video.prendre(interaction.member.displayName);
         await noterEnvoi(video, interaction.user.id);
-        // Vidéos que ce VA n'a encore jamais reçues
-        const restant = dispo.filter((v) => !dejaRecue(v, interaction.user.id)).length;
-        return { video, restant, dejaEue };
+        return { video, dejaEue };
       });
 
       if (!resultat) {
@@ -3298,7 +3296,7 @@ client.on('interactionCreate', async (interaction) => {
         return interaction.editReply('😕 Plus de vidéo disponible pour le moment. Les admins sont prévenus.');
       }
 
-      const { video, restant, dejaEue } = resultat;
+      const { video, dejaEue } = resultat;
       const nomVA = interaction.member.displayName;
       await interaction.editReply('🧼 Nettoyage de ta vidéo en cours… (quelques secondes)');
 
@@ -3353,14 +3351,9 @@ client.on('interactionCreate', async (interaction) => {
         }
 
         statsDuJour.set(interaction.user.id, (statsDuJour.get(interaction.user.id) || 0) + 1);
-        await log(`📹 ${interaction.user} a pris une vidéo (${nomM}marché ${marche}) ${propre ? '🧼' : `⚠️ non nettoyée (${raisonEchec || 'raison inconnue'})`}${dejaEue ? ' (♻️ il l’avait déjà reçue)' : ''}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''} — encore **${restant}** vidéo(s) jamais reçue(s) par ce VA`);
-        // Au plus une alerte par VA et par jour
-        if (restant <= cfg.alerteStock && !alertesStock.has(`${interaction.user.id}:${modele.num}`)) {
-          alertesStock.add(`${interaction.user.id}:${modele.num}`);
-          await log(restant === 0
-            ? `🔁 ${interaction.user} a reçu toutes les vidéos du stock${plusieursModeles() ? ` de ${modele.nom}` : ""} : la distribution recommence depuis le début pour lui (nouvelles copies nettoyées). Ajoute des vidéos dans <#${modele.stockChannelId}> si tu veux de la nouveauté.`
-            : `⚠️ <@&${cfg.adminRoleId}> Stock bas${plusieursModeles() ? ` (${modele.nom})` : ""} : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ensuite la distribution recommencera depuis le début pour lui.`);
-        }
+        await log(`📹 ${interaction.user} a pris une vidéo (${nomM}marché ${marche}) ${propre ? '🧼' : `⚠️ non nettoyée (${raisonEchec || 'raison inconnue'})`}${dejaEue ? ' (♻️ il l’avait déjà reçue)' : ''}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''}`);
+        // Plus de nombre de vidéos restantes ni d'alerte « stock bas » (demandé) : la vidéo est simplement envoyée.
+        // Quand un VA a tout reçu, la distribution recommence toute seule depuis le début.
         // Message « visible par toi seul » (personne d'autre ne le voit), supprimé au bout de 10 min.
         // Sur téléphone, Discord ne permet pas d'enregistrer une vidéo de ce type de message : on ajoute un bouton
         // « Télécharger la vidéo » qui l'ouvre dans le navigateur, d'où on peut l'enregistrer.
