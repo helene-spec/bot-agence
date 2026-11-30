@@ -107,6 +107,18 @@ const plusieursModeles = () => cfg.modeles.length > 1;
 function modeleNum(n) {
   return cfg.modeles.find((m) => m.num === Number(n)) || cfg.modeles[0];
 }
+// Numéro du modèle d'après le salon, quand l'option « modele » n'est pas remplie :
+// « posting-modele2-us » ou « link-tracking-2 » dans la catégorie « MODELE US 2 » → 2. Sinon 1.
+function modeleDuSalon(salon) {
+  const simplifier = (t) => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const nom = simplifier(salon?.name);
+  const categorie = simplifier(salon?.parent?.name);
+  const n = nom.match(/model(?:e)?[\s_-]*(\d)/)?.[1]       // « posting-modele2-us », « bio-model-2 »
+    || categorie.match(/model(?:e)?\b.*?(\d)\s*$/)?.[1]     // catégorie « MODELE US 2 »
+    || categorie.match(/model(?:e)?[\s_-]*(\d)/)?.[1];      // catégorie « Modèle 2 »
+  return Number(n) || 1;
+}
+
 // Clé d'un lien de VA : « idDiscord:MARCHÉ » pour le modèle 1, « idDiscord:MARCHÉ:M2 » pour le modèle 2…
 function modeleDeCle(cle) {
   return Number(String(cle).match(/:M(\d+)$/)?.[1] || 1);
@@ -2697,6 +2709,13 @@ client.once('clientReady', async () => {
   }
 
   console.log(`⏰ Rappel à ${cfg.heureRappel}, bilan à ${cfg.heureBilan} (${cfg.fuseau})`);
+  // Modèles chargés (pour voir tout de suite si MODELE2_… est bien pris en compte)
+  if (plusieursModeles()) {
+    const liste = cfg.modeles.map((m) => `• **${m.num}** — ${m.nom || `Modèle ${m.num}`} : stock <#${m.stockChannelId}>` +
+      ` · liens \`${m.shortioDomain || '?'}\` · Telegram ${canalTelegram(m.num) ? `\`${canalTelegram(m.num)}\`` : '❌ aucun canal'}`).join('\n');
+    console.log(`👯 ${cfg.modeles.length} modèles : ${cfg.modeles.map((m) => `${m.num} = ${m.nom}`).join(', ')}`);
+    log(`👯 **Modèles chargés au démarrage**\n${liste}\n_Dans un salon dont le nom contient « modele2 » (ou dans la catégorie « … 2 »), /installer-posting et /installer-tracking choisissent le modèle 2 tout seuls._`);
+  }
   demarrerTelegram().catch((e) => console.error('Telegram :', e.message)); // tourne en continu, en parallèle
   programmerRappelsDePosts();
   diagnosticShortio().then((t) => t && log(t)).catch((e) => console.error('Diagnostic Short.io :', e.message));
@@ -2939,7 +2958,7 @@ client.on('interactionCreate', async (interaction) => {
       if (nom === 'installer-posting') {
         const marche = interaction.options.getString('marche').toUpperCase();
         // Modèle demandé, sans repli sur le modèle 1 : un modèle non configuré est refusé
-        const numDemande = interaction.options.getInteger('modele') || 1;
+        const numDemande = interaction.options.getInteger('modele') || modeleDuSalon(interaction.channel);
         const modele = cfg.modeles.find((m) => m.num === numDemande);
         if (!modele) {
           return interaction.reply({ content: `Modèle ${numDemande} pas encore configuré : ajoute MODELE${numDemande}_STOCK_CHANNEL_ID dans Railway`, flags: MessageFlags.Ephemeral });
@@ -2957,7 +2976,7 @@ client.on('interactionCreate', async (interaction) => {
       if (nom === 'installer-tracking') {
         const marche = interaction.options.getString('marche').trim().toUpperCase();
         // Modèle demandé, sans repli sur le modèle 1 : un modèle non configuré est refusé
-        const numDemande = interaction.options.getInteger('modele') || 1;
+        const numDemande = interaction.options.getInteger('modele') || modeleDuSalon(interaction.channel);
         const modele = cfg.modeles.find((m) => m.num === numDemande);
         if (!modele) {
           return interaction.reply({ content: `Modèle ${numDemande} pas encore configuré : ajoute MODELE${numDemande}_STOCK_CHANNEL_ID dans Railway`, flags: MessageFlags.Ephemeral });

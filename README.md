@@ -266,7 +266,7 @@ Domaine Short.io : avec le domaine du modèle 1 (ex. `maevajohnson.s.gy`), les l
 ce nom-là. Pour des liens au nom du modèle 2, ajoute un domaine dans Short.io et mets-le dans
 `MODELE2_SHORTIO_DOMAIN` (même clé `SHORTIO_API_KEY`).
 
-**2. Boutons** : dans le salon de posting du modèle 2, tape `/installer-posting` (marche **US**, modele **2**),
+**2. Boutons** : dans le salon de posting du modèle 2, tape `/installer-posting` (marche **US**, modele **2**). Si tu oublies l’option *modele*, le bot la déduit du salon : un nom qui contient « modele2 », ou la catégorie « MODELE US 2 », donne le modèle 2 ; sinon c’est le modèle 1. Fais de même
 et dans son salon de liens `/installer-tracking` (marche **US**, modele **2**). Les anciens boutons du
 modèle 1 continuent de marcher sans rien changer.
 
