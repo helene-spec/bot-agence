@@ -1778,7 +1778,7 @@ async function mesClics(member, choix, frais = false) {
       if (c.pays.length) lignes.push(`🌍 Pays éligibles : ${c.pays.join(', ')}`);
       if (c.nonFiltre) lignes.push('⚠️ Total provisoire : le détail par pays n’est pas disponible pour le moment.');
       // Les abonnés Telegram ne sont pas montrés aux VA (réservés aux admins)
-      if (beaucoupDeBots(c)) lignes.push(`⚠️ Beaucoup de clics de bots : ${c.bots}`);
+      // Pas de ligne « Beaucoup de clics de bots » pour les VA (demandé)
       blocs.push(lignes.join('\n'));
     } catch (e) {
       console.error(`Mes clics (${info.lien}) :`, e.message);
