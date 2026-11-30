@@ -76,6 +76,46 @@ const cfg = {
   driveDossierId: idDossierDrive(process.env.GDRIVE_DOSSIER),
 };
 
+// ---------- Modèles : chacune a son stock de vidéos, ses boutons et son canal Telegram ----------
+// Modèle 1 = les réglages habituels (NOM_MODELE, STOCK_CHANNEL_ID, LIEN_DESTINATION, TELEGRAM_CANAL_ID).
+// Modèles 2 à 9 : MODELE2_NOM, MODELE2_STOCK_CHANNEL_ID, MODELE2_TELEGRAM_CANAL_ID, MODELE2_LIEN_DESTINATION…
+// (un modèle compte dès que son salon de stock est renseigné).
+cfg.modeles = [{
+  num: 1,
+  nom: cfg.nomModele,
+  stockChannelId: cfg.stockChannelId,
+  lienDestination: cfg.lienDestination,
+  telegramCanalId: cfg.telegramCanalId,
+  driveDossierId: cfg.driveDossierId,
+  shortioDomain: cfg.shortioDomain,
+}];
+for (let n = 2; n <= 9; n++) {
+  const v = (cle) => (process.env[`MODELE${n}_${cle}`] || '').trim();
+  if (!v('STOCK_CHANNEL_ID')) continue;
+  cfg.modeles.push({
+    num: n,
+    nom: v('NOM') || `Modèle ${n}`,
+    stockChannelId: v('STOCK_CHANNEL_ID'),
+    lienDestination: v('LIEN_DESTINATION') || null,
+    telegramCanalId: v('TELEGRAM_CANAL_ID') || null,
+    driveDossierId: idDossierDrive(v('GDRIVE_DOSSIER')),
+    // Domaine Short.io de ce modèle (même clé SHORTIO_API_KEY) ; vide = le domaine du modèle 1
+    shortioDomain: v('SHORTIO_DOMAIN').replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase() || cfg.shortioDomain,
+  });
+}
+const plusieursModeles = () => cfg.modeles.length > 1;
+function modeleNum(n) {
+  return cfg.modeles.find((m) => m.num === Number(n)) || cfg.modeles[0];
+}
+// Clé d'un lien de VA : « idDiscord:MARCHÉ » pour le modèle 1, « idDiscord:MARCHÉ:M2 » pour le modèle 2…
+function modeleDeCle(cle) {
+  return Number(String(cle).match(/:M(\d+)$/)?.[1] || 1);
+}
+// « Stacy » (un seul modèle) ou « Stacy — Modèle 2 » (pour savoir de quel modèle vient le lien)
+function nomAvecModele(cle, info) {
+  return plusieursModeles() ? `${info.nom} — ${modeleNum(modeleDeCle(cle)).nom || `Modèle ${modeleDeCle(cle)}`}` : info.nom;
+}
+
 // « 0,04 » ou « 0.04 » -> 0.04 (valeur par défaut si vide ou illisible)
 function prixLu(valeur, defaut) {
   const n = parseFloat(String(valeur ?? '').replace(',', '.'));
@@ -159,8 +199,8 @@ function sourceVideo(msg) {
 // Toutes les vidéos postées dans #videos-stock, de la plus ancienne à la plus récente.
 // Elles restent dans le stock après l'envoi (chaque copie est nettoyée, donc différente) ;
 // le ✅ du bot indique seulement qu'elle a déjà été donnée au moins une fois.
-async function videosDiscord() {
-  const ch = await client.channels.fetch(cfg.stockChannelId);
+async function videosDiscord(stockChannelId = cfg.stockChannelId) {
+  const ch = await client.channels.fetch(stockChannelId);
   const messages = [];
   let before;
   for (let i = 0; i < 10; i++) { // jusqu'à 1000 messages
@@ -334,12 +374,23 @@ async function listerDossierApi(dossierId) {
   return fichiers;
 }
 
-// Toutes les vidéos à distribuer : d'abord celles de #videos-stock (fichiers, liens, dossiers),
-// puis celles du dossier GDRIVE_DOSSIER (facultatif). Une même vidéo n'apparaît qu'une fois.
-async function videosDisponibles() {
+// Nombre de vidéos du stock, par modèle : « **12** » ou « Maeva **12** · Lina **30** »
+async function texteStock() {
+  const parts = [];
+  for (const m of cfg.modeles) {
+    const n = await videosDisponibles(m.num).then((v) => v.length).catch(() => '?');
+    parts.push(plusieursModeles() ? `${m.nom || `modèle ${m.num}`} **${n}**` : `**${n}**`);
+  }
+  return parts.join(' · ');
+}
+
+// Toutes les vidéos à distribuer pour un modèle : d'abord celles de son salon de stock (fichiers, liens, dossiers),
+// puis celles de son dossier Google Drive (facultatif). Une même vidéo n'apparaît qu'une fois.
+async function videosDisponibles(num = 1) {
+  const modele = modeleNum(num);
   const [discord, drive] = await Promise.all([
-    videosDiscord(),
-    cfg.driveDossierId ? videosDuDossier(cfg.driveDossierId) : [],
+    videosDiscord(modele.stockChannelId),
+    modele.driveDossierId ? videosDuDossier(modele.driveDossierId) : [],
   ]);
   const vues = new Set();
   const toutes = [...discord, ...drive].filter((v) => !vues.has(v.cle) && vues.add(v.cle));
@@ -368,37 +419,42 @@ async function sauverLiensVA() {
 
 // Renvoie { lien, nouveau } : le lien déjà attribué au VA, sinon en crée un.
 // Si son lien a été supprimé dans Short.io, un nouveau est créé (sinon le VA recevrait un lien mort).
-// UN SEUL lien par VA, quel que soit le marché du bouton : la clé garde la forme « idDiscord:MARCHÉ »
-// (marché du premier bouton cliqué), mais un VA n'en a jamais qu'une.
-// Deux demandes en même temps pour le même VA (double clic, vidéo + bouton tracking) partagent
-// la même réponse : jamais deux liens pour un même VA.
-const liensEnCours = new Map(); // idDiscord -> demande en cours
-function cleDuVA(idDiscord) {
-  return Object.keys(liensVA).find((k) => k.startsWith(`${idDiscord}:`)) || null;
+// UN SEUL lien par VA ET PAR MODÈLE, quel que soit le marché du bouton : la clé garde la forme
+// « idDiscord:MARCHÉ » (modèle 1) ou « idDiscord:MARCHÉ:M2 » (modèle 2…), marché du premier bouton cliqué.
+// Deux demandes en même temps pour le même VA et le même modèle (double clic, vidéo + bouton tracking)
+// partagent la même réponse : jamais deux liens pour un même VA sur un même modèle.
+const liensEnCours = new Map(); // « idDiscord:modèle » -> demande en cours
+function cleDuVA(idDiscord, num = 1) {
+  return Object.keys(liensVA).find((k) => k.startsWith(`${idDiscord}:`) && modeleDeCle(k) === Number(num)) || null;
 }
-function lienDuVA(member, marche) {
-  if (!liensEnCours.has(member.id)) {
-    liensEnCours.set(member.id, obtenirLienDuVA(member, marche).finally(() => liensEnCours.delete(member.id)));
+function nouvelleCle(idDiscord, marche, num = 1) {
+  return Number(num) === 1 ? `${idDiscord}:${marche}` : `${idDiscord}:${marche}:M${num}`;
+}
+function lienDuVA(member, marche, num = 1) {
+  const enCours = `${member.id}:${num}`;
+  if (!liensEnCours.has(enCours)) {
+    liensEnCours.set(enCours, obtenirLienDuVA(member, marche, false, num).finally(() => liensEnCours.delete(enCours)));
   }
-  return liensEnCours.get(member.id);
+  return liensEnCours.get(enCours);
 }
 
-async function obtenirLienDuVA(member, marche, forcer = false) {
-  const cle = cleDuVA(member.id) || `${member.id}:${marche}`;
+async function obtenirLienDuVA(member, marche, forcer = false, num = 1) {
+  const modele = modeleNum(num);
+  const cle = cleDuVA(member.id, modele.num) || nouvelleCle(member.id, marche, modele.num);
   if (liensVA[cle] && !forcer) {
     const ancien = liensVA[cle].lien;
     if ((await lienExiste(ancien)) !== false) return { lien: ancien, nouveau: false };
     idsShortio.delete(ancien);
-    await log(`🔁 Le lien Short.io de ${member} n’existe plus dans Short.io (${ancien}) : un nouveau lien va être créé. Ses anciens clics sont perdus.`);
+    await log(`🔁 Le lien Short.io de ${member}${plusieursModeles() ? ` (${modele.nom})` : ''} n’existe plus dans Short.io (${ancien}) : un nouveau lien va être créé. Ses anciens clics sont perdus.`);
   }
-  // Avec NOM_MODELE : titre « Maeva Johnson — VA » dans Short.io, et lien « domaine/maeva-johnson-k3x9 »,
+  // Avec le nom du modèle : titre « Maeva Johnson — VA » dans Short.io, et lien « domaine/maeva-johnson-k3x9 »,
   // sauf si le domaine porte déjà son nom (maevajohnson.s.gy) : le lien reste alors court (maevajohnson.s.gy/k3x9).
   // Le nom du VA n'apparaît jamais dans le lien lui-même (les fans le voient).
-  const titre = cfg.nomModele ? `${cfg.nomModele} — ${member.displayName}` : member.displayName;
-  // Avec le bot Telegram : le lien mène au lien d'invitation personnel du VA (pour compter ses abonnés).
-  // S'il en avait déjà un (lien Short.io supprimé puis recréé), on le garde : ses abonnés restent comptés.
+  const titre = modele.nom ? `${modele.nom} — ${member.displayName}` : member.displayName;
+  // Avec le bot Telegram : le lien mène au lien d'invitation personnel du VA dans le canal du modèle (pour
+  // compter ses abonnés). S'il en avait déjà un (lien Short.io supprimé puis recréé), on le garde.
   const invitation = await invitationDuVA(cle, member.displayName);
-  const lien = await creerLienShortio(titre, prefixeDesLiens(), invitation || cfg.lienDestination);
+  const lien = await creerLienShortio(titre, prefixeDesLiens(modele), invitation || modele.lienDestination, modele.shortioDomain);
   if (!lien) return { lien: null, nouveau: false };
   liensVA[cle] = { ...liensVA[cle], lien, nom: member.displayName, date: new Date().toISOString(), ...(invitation ? { invitation } : {}) };
   await sauverLiensVA();
@@ -412,10 +468,10 @@ function slugifier(texte) {
 }
 
 // Début de la fin du lien : le nom de la modèle, sauf s'il est déjà dans le domaine
-function prefixeDesLiens() {
-  if (!cfg.nomModele) return '';
-  const slug = slugifier(cfg.nomModele);
-  const domaine = (cfg.shortioDomain || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+function prefixeDesLiens(modele = cfg.modeles[0]) {
+  if (!modele.nom) return '';
+  const slug = slugifier(modele.nom);
+  const domaine = (modele.shortioDomain || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   return domaine.includes(slug.replace(/-/g, '')) ? '' : slug;
 }
 
@@ -426,10 +482,10 @@ function codeAuHasard(longueur = 4) {
 }
 
 // Crée un lien de suivi Short.io (facultatif). Avec un préfixe, la fin du lien est « préfixe-code ».
-async function creerLienShortio(titre, prefixe = '', destination = cfg.lienDestination) {
-  if (!cfg.shortioKey || !cfg.shortioDomain || !destination) return null;
+async function creerLienShortio(titre, prefixe = '', destination = cfg.lienDestination, domaine = cfg.shortioDomain) {
+  if (!cfg.shortioKey || !domaine || !destination) return null;
   for (let essai = 0; essai < 5; essai++) {
-    const corps = { domain: cfg.shortioDomain, originalURL: destination, title: titre, allowDuplicates: true };
+    const corps = { domain: domaine, originalURL: destination, title: titre, allowDuplicates: true };
     if (prefixe) corps.path = `${prefixe}-${codeAuHasard()}`;
     try {
       const r = await fetch('https://api.short.io/links', {
@@ -463,7 +519,8 @@ const abonnes = chargerJson(FICHIER_ABONNES, {}); // "idDiscord:MARCHÉ" -> { id
 const doublonsRetires = fusionnerLiensEnDouble();
 function fusionnerLiensEnDouble() {
   const parVA = {};
-  for (const [cle, info] of Object.entries(liensVA)) (parVA[cle.split(':')[0]] ||= []).push([cle, info]);
+  // (par VA ET par modèle : le lien du modèle 2 n'est jamais un doublon de celui du modèle 1)
+  for (const [cle, info] of Object.entries(liensVA)) (parVA[`${cle.split(':')[0]}:M${modeleDeCle(cle)}`] ||= []).push([cle, info]);
   const retires = [];
   for (const liste of Object.values(parVA)) {
     if (liste.length < 2) continue;
@@ -542,11 +599,18 @@ async function restaurerSauvegarde(sauvegarde) {
   return noms;
 }
 
-function canalTelegram() {
-  return cfg.telegramCanalId || etatTelegram.canalId;
+// Canal Telegram d'un modèle : MODELEn_TELEGRAM_CANAL_ID, ou pour le modèle 1 TELEGRAM_CANAL_ID
+// (sinon le canal où le bot a été mis administrateur en premier)
+function canalTelegram(num = 1) {
+  const m = modeleNum(num);
+  return m.telegramCanalId || (m.num === 1 ? etatTelegram.canalId : null);
 }
-function telegramPret() {
-  return Boolean(cfg.telegramToken && canalTelegram());
+function telegramPret(num = 1) {
+  return Boolean(cfg.telegramToken && canalTelegram(num));
+}
+// Le modèle dont c'est le canal Telegram (ou null)
+function modeleDuCanal(chatId) {
+  return cfg.modeles.find((m) => canalTelegram(m.num) && String(canalTelegram(m.num)) === String(chatId)) || null;
 }
 
 async function appelTelegram(methode, params = {}) {
@@ -563,13 +627,14 @@ async function appelTelegram(methode, params = {}) {
 // Le lien d'invitation Telegram personnel du VA (créé la première fois), ou null sans bot Telegram
 async function invitationDuVA(cle, nom) {
   if (liensVA[cle]?.invitation) return liensVA[cle].invitation;
-  if (!telegramPret()) return null;
+  const num = modeleDeCle(cle);
+  if (!telegramPret(num)) return null;
   try {
-    const lien = await appelTelegram('createChatInviteLink', { chat_id: canalTelegram(), name: String(nom).slice(0, 32) });
+    const lien = await appelTelegram('createChatInviteLink', { chat_id: canalTelegram(num), name: String(nom).slice(0, 32) });
     return lien.invite_link;
   } catch (e) {
     console.error('Lien d’invitation Telegram :', e.message);
-    await log(`⚠️ Impossible de créer le lien d’invitation Telegram de ${nom} : ${e.message}. Vérifie que le bot Telegram est administrateur du canal avec le droit « Inviter des utilisateurs via un lien ».`);
+    await log(`⚠️ Impossible de créer le lien d’invitation Telegram de ${nom}${plusieursModeles() ? ` (${modeleNum(num).nom})` : ''} : ${e.message}. Vérifie que le bot Telegram est administrateur du canal avec le droit « Inviter des utilisateurs via un lien ».`);
     return null;
   }
 }
@@ -586,10 +651,10 @@ async function modifierDestinationShortio(idLien, destination) {
 
 // Les VA qui avaient déjà un lien Short.io reçoivent leur lien d'invitation, et leur lien Short.io est redirigé dessus
 async function brancherInvitations() {
-  if (!telegramPret() || !cfg.shortioKey) return;
+  if (!cfg.shortioKey || !cfg.modeles.some((m) => telegramPret(m.num))) return;
   let n = 0;
   for (const [cle, info] of Object.entries(liensVA)) {
-    if (info.invitation) continue;
+    if (info.invitation || !telegramPret(modeleDeCle(cle))) continue;
     try {
       const [id] = await idDuLien(info.lien); // lien supprimé : il sera recréé (avec invitation) au prochain clic du VA
       const invitation = await invitationDuVA(cle, info.nom);
@@ -611,8 +676,22 @@ async function traiterMajTelegram(u) {
   // Le bot vient d'être ajouté comme administrateur d'un canal : on retient ce canal
   if (u.my_chat_member) {
     const { chat, new_chat_member: moi } = u.my_chat_member;
-    if (chat.type !== 'channel' || moi.status !== 'administrator' || cfg.telegramCanalId) return;
-    if (String(etatTelegram.canalId) === String(chat.id)) return;
+    if (chat.type !== 'channel' || moi.status !== 'administrator') return;
+    const dejaConnu = modeleDuCanal(chat.id);
+    if (dejaConnu) {
+      if (!moi.can_invite_users) await log(`⚠️ Canal Telegram « ${chat.title} » : il manque au bot le droit « Inviter des utilisateurs via un lien ».`);
+      brancherInvitations().catch((e) => console.error('Telegram :', e.message));
+      return;
+    }
+    // Le modèle 1 a déjà son canal : ce nouveau canal est sans doute celui d'un autre modèle
+    if (cfg.telegramCanalId || etatTelegram.canalId) {
+      const sansCanal = cfg.modeles.filter((m) => m.num > 1 && !m.telegramCanalId).map((m) => m.num);
+      await log(`📲 Bot Telegram administrateur d’un nouveau canal : « ${chat.title} » (identifiant \`${chat.id}\`).\n` +
+        (sansCanal.length
+          ? `Si c’est le canal du modèle ${sansCanal[0]}, ajoute dans Railway la variable \`MODELE${sansCanal[0]}_TELEGRAM_CANAL_ID=${chat.id}\`, puis laisse le bot redémarrer.`
+          : `Pour l’utiliser pour un modèle, ajoute dans Railway \`MODELE2_TELEGRAM_CANAL_ID=${chat.id}\` (avec MODELE2_STOCK_CHANNEL_ID…).`));
+      return;
+    }
     etatTelegram.canalId = chat.id;
     etatTelegram.canalNom = chat.title;
     await sauverJson(FICHIER_TELEGRAM, etatTelegram);
@@ -625,31 +704,40 @@ async function traiterMajTelegram(u) {
   // Canal avec validation des demandes : on retient par quel lien la personne a demandé à entrer
   if (u.chat_join_request) {
     const { chat, from, invite_link: invitation } = u.chat_join_request;
-    if (String(chat.id) === String(canalTelegram()) && invitation?.invite_link) etatTelegram.demandes[from.id] = invitation.invite_link;
+    const modeleDemande = modeleDuCanal(chat.id);
+    if (modeleDemande && invitation?.invite_link) {
+      // (modèle 1 : clé « idTelegram » comme avant ; autres modèles : « idTelegram:Mn »)
+      etatTelegram.demandes[modeleDemande.num === 1 ? from.id : `${from.id}:M${modeleDemande.num}`] = invitation.invite_link;
+    }
     return;
   }
 
-  if (!u.chat_member || String(u.chat_member.chat.id) !== String(canalTelegram())) return;
+  const modele = u.chat_member && modeleDuCanal(u.chat_member.chat.id);
+  if (!modele) return;
   const { old_chat_member: avant, new_chat_member: apres, invite_link: invitation, date } = u.chat_member;
   const idTelegram = apres.user.id;
   const quand = new Date(date * 1000).toISOString();
+  // Abonnés comptés pour les VA de CE modèle seulement (chaque modèle a son canal)
+  const abonnesDuModele = () => Object.entries(abonnes).filter(([cle]) => modeleDeCle(cle) === modele.num).map(([, m]) => m);
 
   if (!estMembre(avant) && estMembre(apres)) { // arrivée
-    const lien = invitation?.invite_link || etatTelegram.demandes[idTelegram];
-    delete etatTelegram.demandes[idTelegram];
-    const dejaCompte = Object.values(abonnes).filter((m) => m[idTelegram]);
+    const cleDemande = modele.num === 1 ? idTelegram : `${idTelegram}:M${modele.num}`;
+    const lien = invitation?.invite_link || etatTelegram.demandes[cleDemande];
+    delete etatTelegram.demandes[cleDemande];
+    const dejaCompte = abonnesDuModele().filter((m) => m[idTelegram]);
     if (dejaCompte.length) { // la même personne revient : elle n'est pas comptée deux fois
       for (const m of dejaCompte) m[idTelegram].depart = null;
     } else {
       // (anciennesInvitations : invitations des liens en double fusionnés, toujours comptées pour le VA)
-      const cle = lien && Object.keys(liensVA).find((k) => liensVA[k].invitation === lien || liensVA[k].anciennesInvitations?.includes(lien));
+      const cle = lien && Object.keys(liensVA).find((k) => modeleDeCle(k) === modele.num
+        && (liensVA[k].invitation === lien || liensVA[k].anciennesInvitations?.includes(lien)));
       if (!cle) return; // pas venue par le lien d'un VA
       (abonnes[cle] ||= {})[idTelegram] = { arrivee: quand, depart: null };
     }
     await sauverJson(FICHIER_ABONNES, abonnes);
   } else if (estMembre(avant) && !estMembre(apres)) { // départ
     let change = false;
-    for (const m of Object.values(abonnes)) {
+    for (const m of abonnesDuModele()) {
       if (m[idTelegram] && !m[idTelegram].depart) { m[idTelegram].depart = quand; change = true; }
     }
     if (change) await sauverJson(FICHIER_ABONNES, abonnes);
@@ -670,7 +758,10 @@ async function demarrerTelegram() {
   console.log(`📲 Bot Telegram @${moi.username} connecté` + (canalTelegram()
     ? ` (canal ${etatTelegram.canalNom || canalTelegram()})`
     : ' — ajoute-le comme administrateur de ton canal pour compter les abonnés'));
-  if (telegramPret()) brancherInvitations().catch((e) => console.error('Telegram :', e.message));
+  for (const m of cfg.modeles.filter((x) => x.num > 1)) {
+    console.log(`📲 ${m.nom} : ${canalTelegram(m.num) ? `canal Telegram ${canalTelegram(m.num)}` : `pas de canal Telegram (MODELE${m.num}_TELEGRAM_CANAL_ID vide)`}`);
+  }
+  if (cfg.modeles.some((m) => telegramPret(m.num))) brancherInvitations().catch((e) => console.error('Telegram :', e.message));
 
   for (;;) {
     try {
@@ -780,7 +871,7 @@ async function statsShortio(lien, corps) {
 }
 
 async function statsParDomaine(lien, corps) {
-  const domaine = await idDomaine();
+  const domaine = await idDomaine(new URL(lien).hostname);
   const chemin = new URL(lien).pathname;
   const r = await fetch(`${HOTE_STATS}/statistics/domain/${domaine}`, {
     method: 'POST',
@@ -945,9 +1036,9 @@ async function testShortio() {
 // nouveau (même clé, donc l'invitation Telegram et les abonnés sont gardés) et prévient le VA dans son salon privé.
 // Teste aussi l'API de statistiques sur chaque lien. Renvoie le rapport à afficher.
 async function reparerLiens(guild) {
-  const domaine = cfg.shortioDomain;
+  const domaines = [...new Set(cfg.modeles.map((m) => m.shortioDomain).filter(Boolean))];
   const salons = await guild.channels.fetch();
-  const lignes = [`🔧 **Réparation des liens** — domaine \`${domaine}\``];
+  const lignes = [`🔧 **Réparation des liens** — domaine${domaines.length > 1 ? 's' : ''} ${domaines.map((d) => `\`${d}\``).join(', ')}`];
   let ok = 0, recrees = 0, problemes = 0, numerosVus = false;
 
   const testerStats = async (lien, oublierId = true) => {
@@ -960,7 +1051,8 @@ async function reparerLiens(guild) {
 
   for (const [cle, info] of Object.entries({ ...liensVA })) {
     const [idDiscord, marche = 'US'] = cle.split(':');
-    const nom = info.nom || idDiscord;
+    const nom = info.nom ? nomAvecModele(cle, info) : idDiscord;
+    const domaine = modeleNum(modeleDeCle(cle)).shortioDomain; // domaine du modèle de ce lien
     let raison = null;
     let hote = '';
     try { hote = new URL(info.lien).hostname.toLowerCase(); } catch { raison = 'lien illisible'; }
@@ -980,7 +1072,7 @@ async function reparerLiens(guild) {
         if (!numerosVus) {
           // Une seule fois : numéro du domaine vu par le compte vs celui du lien (doivent être identiques)
           numerosVus = true;
-          const compteDomaineId = await idDomaine().catch((e) => `erreur : ${e.message}`);
+          const compteDomaineId = await idDomaine(domaine).catch((e) => `erreur : ${e.message}`);
           lignes.push(`ℹ️ N° du domaine dans le compte : ${compteDomaineId} · n° du domaine des liens : ${d.DomainId ?? '?'}${String(compteDomaineId) === String(d.DomainId) ? ' ✅' : ' ⚠️ différents'}`);
         }
         // Identifiant ACTUEL du lien : remplace l'ancien (en mémoire et dans les données du bot)
@@ -1010,7 +1102,7 @@ async function reparerLiens(guild) {
     }
     const ancien = info.lien;
     idsShortio.delete(ancien);
-    const { lien } = await obtenirLienDuVA(membre, marche, true).catch((e) => ({ lien: null, erreur: e.message }));
+    const { lien } = await obtenirLienDuVA(membre, marche, true, modeleDeCle(cle)).catch((e) => ({ lien: null, erreur: e.message }));
     if (!lien) {
       problemes++;
       lignes.push(`❌ **${nom}** — ${raison} : création du nouveau lien impossible (voir les journaux Railway)`);
@@ -1043,7 +1135,7 @@ async function reparerLiens(guild) {
 const HOTES_LINK_CLICKS = ['https://api-v2.short.io', 'https://statistics.short.io'];
 let hoteLinkClicks = null;
 async function clicsSimples(lien, corpsPeriode) {
-  const domaine = await idDomaine();
+  const domaine = await idDomaine(new URL(lien).hostname);
   const ids = await idDuLien(lien);
   const params = new URLSearchParams();
   const p = corpsPeriode.period;
@@ -1247,14 +1339,14 @@ function reseauServeur(reseau) {
   return trouve[1] || reseau.nom.split(' - ').pop().replace(/,\s*[A-Z]{2}$/, '').trim();
 }
 
-let idDomaineShortio = null;
-async function idDomaine() {
-  if (idDomaineShortio) return idDomaineShortio;
-  const hote = cfg.shortioDomain || new URL(Object.values(liensVA)[0]?.lien || 'https://x').hostname;
+// Identifiant Short.io d'un domaine (par défaut SHORTIO_DOMAIN ; chaque modèle peut avoir le sien)
+const idsDomainesShortio = new Map(); // nom de domaine -> identifiant
+async function idDomaine(hote = cfg.shortioDomain || new URL(Object.values(liensVA)[0]?.lien || 'https://x').hostname) {
+  if (idsDomainesShortio.has(hote)) return idsDomainesShortio.get(hote);
   const domaines = await appelShortio('https://api.short.io/api/domains');
   const d = domaines.find((x) => x.hostname === hote);
   if (!d) throw new Error(`domaine ${hote} introuvable dans Short.io`);
-  idDomaineShortio = d.id;
+  idsDomainesShortio.set(hote, d.id);
   return d.id;
 }
 
@@ -1402,7 +1494,7 @@ async function rapportRadar(choix) {
   const analyse = await radarPeriode(p.corps);
   const vas = Object.entries(liensVA).map(([cle, info]) => {
     const s = analyse.get(new URL(info.lien).pathname) || statsRadarVides();
-    return { id: cle.split(':')[0], nom: info.nom, s, categorie: categorieRadar(s) };
+    return { id: cle.split(':')[0], nom: nomAvecModele(cle, info), s, categorie: categorieRadar(s) };
   });
   const somme = (champ) => vas.reduce((t, v) => t + v.s[champ], 0);
   const [visites, vrais, faux, robots] = ['visites', 'vrais', 'faux', 'robots'].map(somme);
@@ -1540,7 +1632,7 @@ async function bilanClics(periode = 'today',{ avecAbonnes = false, finDeJournee 
       const d = await chiffresDuLien(info.lien, 'total');
       // Le total de Short.io a parfois quelques heures de retard : il ne peut pas être plus petit que le jour
       d.eligibles = Math.max(d.eligibles, j.eligibles);
-      resultats.push({ cle, info, marche, j, d });
+      resultats.push({ cle, info: { ...info, nom: nomAvecModele(cle, info) }, marche, j, d });
     } catch (e) {
       console.error(`Statistiques Short.io (${info.lien}) :`, e.message);
       // Un 404 ne veut pas forcément dire « lien supprimé » : on vérifie que le lien n'existe vraiment plus
@@ -1548,7 +1640,7 @@ async function bilanClics(periode = 'today',{ avecAbonnes = false, finDeJournee 
       const erreur = supprime
         ? 'son lien a été supprimé dans Short.io, un nouveau sera créé à son prochain clic sur un bouton'
         : `statistiques indisponibles (${e.message})`;
-      resultats.push({ cle, info, marche, erreur });
+      resultats.push({ cle, info: { ...info, nom: nomAvecModele(cle, info) }, marche, erreur });
     }
   }
 
@@ -1656,7 +1748,7 @@ async function mesClics(member, choix, frais = false) {
       const c = await chiffresDuLien(info.lien, p.corps);
       totalEligibles += c.eligibles;
       const lignes = [
-        `🔗 **Ton lien** — \`${new URL(info.lien).pathname}\``,
+        `🔗 **Ton lien${plusieursModeles() ? ` ${modeleNum(modeleDeCle(cle)).nom || `modèle ${modeleDeCle(cle)}`}` : ''}** — \`${new URL(info.lien).pathname}\``,
         `👥 Clics humains : **${c.humains}**`,
         `✅ Clics éligibles : **${c.eligibles}**`,
         `❌ Clics non éligibles : **${c.nonEligibles}**`,
@@ -1728,7 +1820,8 @@ async function statPeriode(choix, idVA = null) {
   if (!entrees.length) return `${titre}\n_${idVA ? 'Ce VA n’a pas encore de lien tracking.' : 'Aucun VA n’a encore de lien.'}_`;
   const ok = [];
   const erreurs = [];
-  for (const [, info] of entrees) { // un lien après l'autre, pour ne pas surcharger l'API
+  for (const [cle, brut] of entrees) { // un lien après l'autre, pour ne pas surcharger l'API
+    const info = { ...brut, nom: nomAvecModele(cle, brut) };
     try { ok.push({ info, j: await chiffresDuLien(info.lien, p.corps) }); } catch (e) {
       console.error(`Stat période (${info.lien}) :`, e.message);
       erreurs.push(info);
@@ -1785,7 +1878,7 @@ async function posterBilanClics(periode = 'today') {
 function bilanAbonnes(jour) {
   const lignes = Object.entries(liensVA).map(([cle, info]) => {
     const s = abonnesDuVA(cle, jour);
-    return { nom: info.nom, s, total: abonnesDuVA(cle, null).nouveaux };
+    return { nom: nomAvecModele(cle, info), s, total: abonnesDuVA(cle, null).nouveaux };
   }).sort((a, b) => b.s.nouveaux - a.s.nouveaux || b.total - a.total)
     .map(({ nom, s, total }) => `• ${nom} : **${s.nouveaux}** nouveau(x)${s.partis ? ` (partis : ${s.partis})` : ''} · ${total} depuis le début`);
   return `📲 **Abonnés Telegram du ${jour}** _(visible par les admins seulement)_\n` + (lignes.join('\n') || '_Aucun VA n’a encore de lien._');
@@ -2232,12 +2325,12 @@ async function envoyerBilan(remiseAZero) {
     if (n > 0) lignes.push(`• ${membre.displayName} : **${n}** vidéo(s)`);
     else sansVideo.push(membre.displayName);
   }
-  const stock = (await videosDisponibles()).length;
+  const stock = await texteStock();
   const texte =
     `📊 **Bilan du ${dateDuJour()}**\n` +
     (lignes.length ? lignes.join('\n') : '_Aucune vidéo prise aujourd’hui._') +
     (sansVideo.length ? `\n\n😴 **Rien pris aujourd’hui :** ${sansVideo.join(', ')}` : '') +
-    `\n\n📦 Vidéos dans le stock : **${stock}** (elles restent disponibles après l’envoi)` +
+    `\n\n📦 Vidéos dans le stock : ${stock} (elles restent disponibles après l’envoi)` +
     (cfg.heuresPosts.length ? `\n\n${await bilanPosts(dateEnDecalage(0), true)}` : '');
   if (remiseAZero) { statsDuJour.clear(); alertesStock.clear(); }
   return texte;
@@ -2427,10 +2520,14 @@ client.once('clientReady', async () => {
     new SlashCommandBuilder().setName('installer-posting')
       .setDescription('Poste le bouton « Je veux poster » (dans ce salon)')
       .addStringOption((o) => o.setName('marche').setDescription('Ex : FR, US, ES').setRequired(true))
+      .addIntegerOption((o) => o.setName('modele').setDescription('Quel modèle (par défaut : modèle 1)')
+        .addChoices(...cfg.modeles.map((m) => ({ name: `${m.num} — ${m.nom || `Modèle ${m.num}`}`.slice(0, 100), value: m.num }))))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('installer-tracking')
       .setDescription('Poste le bouton « Reçois mon lien tracking » (dans ce salon)')
       .addStringOption((o) => o.setName('marche').setDescription('Ex : FR, US, ES').setRequired(true))
+      .addIntegerOption((o) => o.setName('modele').setDescription('Quel modèle (par défaut : modèle 1)')
+        .addChoices(...cfg.modeles.map((m) => ({ name: `${m.num} — ${m.nom || `Modèle ${m.num}`}`.slice(0, 100), value: m.num }))))
       .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
     new SlashCommandBuilder().setName('installer-clics')
       .setDescription('Poste le message « Consulter mes clics » avec ses boutons (dans ce salon)')
@@ -2798,22 +2895,27 @@ client.on('interactionCreate', async (interaction) => {
 
       if (nom === 'installer-posting') {
         const marche = interaction.options.getString('marche').toUpperCase();
-        const bouton = new ButtonBuilder().setCustomId(`poster:${marche}`).setLabel('Je veux poster').setStyle(ButtonStyle.Primary);
+        const modele = modeleNum(interaction.options.getInteger('modele') || 1);
+        // Modèle 1 : « poster:US » comme avant (les anciens boutons continuent de marcher) ; modèle 2 : « poster:US:2 »
+        const bouton = new ButtonBuilder().setCustomId(modele.num === 1 ? `poster:${marche}` : `poster:${marche}:${modele.num}`)
+          .setLabel('Je veux poster').setStyle(ButtonStyle.Primary);
         await interaction.channel.send({
-          content: `🎬 **Marché ${marche}** — Clique pour recevoir une vidéo nettoyée à poster :`,
+          content: `🎬 **${plusieursModeles() && modele.nom ? `${modele.nom} — ` : ''}Marché ${marche}** — Clique pour recevoir une vidéo nettoyée à poster :`,
           components: [new ActionRowBuilder().addComponents(bouton)],
         });
-        return interaction.reply({ content: '✅ Bouton de posting installé.', flags: MessageFlags.Ephemeral });
+        return interaction.reply({ content: `✅ Bouton de posting installé (${modele.nom || `modèle ${modele.num}`}, vidéos du salon <#${modele.stockChannelId}>).`, flags: MessageFlags.Ephemeral });
       }
 
       if (nom === 'installer-tracking') {
         const marche = interaction.options.getString('marche').trim().toUpperCase();
-        const bouton = new ButtonBuilder().setCustomId(`tracking:${marche}`).setLabel('Reçois mon lien tracking').setEmoji('🔗').setStyle(ButtonStyle.Primary);
+        const modele = modeleNum(interaction.options.getInteger('modele') || 1);
+        const bouton = new ButtonBuilder().setCustomId(modele.num === 1 ? `tracking:${marche}` : `tracking:${marche}:${modele.num}`)
+          .setLabel('Reçois mon lien tracking').setEmoji('🔗').setStyle(ButtonStyle.Primary);
         await interaction.channel.send({
-          content: '🔗 **Lien tracking**\nClique pour recevoir **ton lien personnel** à mettre en bio / story. C’est toujours le même (un seul lien par VA, pour tous les marchés) : chaque clic dessus est compté pour toi.',
+          content: `🔗 **Lien tracking${plusieursModeles() && modele.nom ? ` — ${modele.nom}` : ''}**\nClique pour recevoir **ton lien personnel** à mettre en bio / story. C’est toujours le même (un seul lien par VA, pour tous les marchés) : chaque clic dessus est compté pour toi.`,
           components: [new ActionRowBuilder().addComponents(bouton)],
         });
-        return interaction.reply({ content: '✅ Bouton de lien tracking installé.', flags: MessageFlags.Ephemeral });
+        return interaction.reply({ content: `✅ Bouton de lien tracking installé (${modele.nom || `modèle ${modele.num}`}).`, flags: MessageFlags.Ephemeral });
       }
 
       if (nom === 'installer-clics') {
@@ -2889,8 +2991,8 @@ client.on('interactionCreate', async (interaction) => {
 
       if (nom === 'stock') {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const n = (await videosDisponibles()).length;
-        return interaction.editReply(`📦 **${n}** vidéo(s) dans le stock. Elles restent disponibles après l’envoi : chaque VA reçoit d’abord celles qu’il n’a jamais eues.`);
+        const n = await texteStock();
+        return interaction.editReply(`📦 Vidéos dans le stock : ${n}. Elles restent disponibles après l’envoi : chaque VA reçoit d’abord celles qu’il n’a jamais eues.`);
       }
 
       if (nom === 'bilan') {
@@ -3067,21 +3169,23 @@ client.on('interactionCreate', async (interaction) => {
 
     // ===== Bouton « Reçois mon lien tracking » : donne le lien Short.io personnel du VA =====
     if (interaction.customId.startsWith('tracking:')) {
-      const marche = interaction.customId.split(':')[1];
+      const [, marche, numModele] = interaction.customId.split(':');
+      const modele = modeleNum(numModele || 1);
+      const nomM = plusieursModeles() ? ` — ${modele.nom || `modèle ${modele.num}`}` : '';
       if (!estVA(interaction.member)) {
         return interaction.reply({ content: '⛔ Ce bouton est réservé aux VA.', flags: MessageFlags.Ephemeral });
       }
-      if (!cfg.shortioKey || !cfg.shortioDomain || !cfg.lienDestination) {
+      if (!cfg.shortioKey || !modele.shortioDomain || !(modele.lienDestination || telegramPret(modele.num))) {
         return interaction.reply({ content: '⚠️ Les liens tracking ne sont pas encore configurés. Préviens un admin.', flags: MessageFlags.Ephemeral });
       }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const { lien, nouveau } = await lienDuVA(interaction.member, marche);
+      const { lien, nouveau } = await lienDuVA(interaction.member, marche, modele.num);
       if (!lien) {
-        await log(`⚠️ Impossible de créer le lien tracking de ${interaction.user} (${marche}) : Short.io ne répond pas.`);
+        await log(`⚠️ Impossible de créer le lien tracking de ${interaction.user} (${marche}${nomM}) : Short.io ne répond pas.`);
         return interaction.editReply('😕 Impossible de créer ton lien pour le moment. Réessaie dans quelques minutes, les admins sont prévenus.');
       }
-      if (nouveau) await log(`🔗 Nouveau lien tracking pour ${interaction.user} (${marche}) : ${lien}`);
-      const embed = new EmbedBuilder().setColor(0x5865f2).setTitle("🔗 Ton lien tracking")
+      if (nouveau) await log(`🔗 Nouveau lien tracking pour ${interaction.user} (${marche}${nomM}) : ${lien}`);
+      const embed = new EmbedBuilder().setColor(0x5865f2).setTitle(`🔗 Ton lien tracking${nomM}`)
         .setDescription(
           `**${lien}**\n\n` +
           'Mets ce lien dans ta **bio** ou tes **stories**. C’est **toujours le même** : garde-le, tu peux recliquer sur le bouton pour le retrouver.\n' +
@@ -3092,7 +3196,9 @@ client.on('interactionCreate', async (interaction) => {
 
     // ===== Bouton « Je veux poster » : donne une vidéo =====
     if (interaction.customId.startsWith('poster:')) {
-      const marche = interaction.customId.split(':')[1];
+      const [, marche, numModele] = interaction.customId.split(':');
+      const modele = modeleNum(numModele || 1);
+      const nomM = plusieursModeles() ? `${modele.nom || `modèle ${modele.num}`}, ` : '';
       if (!estVA(interaction.member)) {
         return interaction.reply({ content: '⛔ Ce bouton est réservé aux VA.', flags: MessageFlags.Ephemeral });
       }
@@ -3104,7 +3210,7 @@ client.on('interactionCreate', async (interaction) => {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
       const resultat = await avecVerrou(async () => {
-        const dispo = await videosDisponibles();
+        const dispo = await videosDisponibles(modele.num);
         if (!dispo.length) return null;
         const video = choisirVideo(dispo, interaction.user.id);
         const dejaEue = !!dejaRecue(video, interaction.user.id);
@@ -3116,7 +3222,7 @@ client.on('interactionCreate', async (interaction) => {
       });
 
       if (!resultat) {
-        await log(`🚨 <@&${cfg.adminRoleId}> Plus aucune vidéo en stock ! (${interaction.user} vient d’en demander une)`);
+        await log(`🚨 <@&${cfg.adminRoleId}> Plus aucune vidéo en stock${plusieursModeles() ? ` pour ${modele.nom || `le modèle ${modele.num}`} (<#${modele.stockChannelId}>)` : ''} ! (${interaction.user} vient d’en demander une)`);
         return interaction.editReply('😕 Plus de vidéo disponible pour le moment. Les admins sont prévenus.');
       }
 
@@ -3151,9 +3257,10 @@ client.on('interactionCreate', async (interaction) => {
             return await interaction.editReply('😕 Impossible de récupérer cette vidéo (lien invalide). Les admins sont prévenus.');
           }
         }
-        const { lien, nouveau: lienNouveau } = await lienDuVA(interaction.member, marche);
+        // Le lien du MÊME modèle que la vidéo (les fans de la modèle 2 vont sur le canal de la modèle 2)
+        const { lien, nouveau: lienNouveau } = await lienDuVA(interaction.member, marche, modele.num);
 
-        const embed = new EmbedBuilder().setColor(0x57f287).setTitle(`🎬 Ta vidéo (marché ${marche})`)
+        const embed = new EmbedBuilder().setColor(0x57f287).setTitle(`🎬 Ta vidéo (${nomM}marché ${marche})`)
           .setDescription(
             (propre
               ? 'Ta vidéo est en pièce jointe : télécharge-la, puis publie-la.\n'
@@ -3174,13 +3281,13 @@ client.on('interactionCreate', async (interaction) => {
         }
 
         statsDuJour.set(interaction.user.id, (statsDuJour.get(interaction.user.id) || 0) + 1);
-        await log(`📹 ${interaction.user} a pris une vidéo (marché ${marche}) ${propre ? '🧼' : `⚠️ non nettoyée (${raisonEchec || 'raison inconnue'})`}${dejaEue ? ' (♻️ il l’avait déjà reçue)' : ''}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''} — encore **${restant}** vidéo(s) jamais reçue(s) par ce VA`);
+        await log(`📹 ${interaction.user} a pris une vidéo (${nomM}marché ${marche}) ${propre ? '🧼' : `⚠️ non nettoyée (${raisonEchec || 'raison inconnue'})`}${dejaEue ? ' (♻️ il l’avait déjà reçue)' : ''}${lien ? ` — lien : ${lien}${lienNouveau ? ' (🆕 nouveau lien créé)' : ''}` : ''} — encore **${restant}** vidéo(s) jamais reçue(s) par ce VA`);
         // Au plus une alerte par VA et par jour
-        if (restant <= cfg.alerteStock && !alertesStock.has(interaction.user.id)) {
-          alertesStock.add(interaction.user.id);
+        if (restant <= cfg.alerteStock && !alertesStock.has(`${interaction.user.id}:${modele.num}`)) {
+          alertesStock.add(`${interaction.user.id}:${modele.num}`);
           await log(restant === 0
-            ? `🔁 ${interaction.user} a reçu toutes les vidéos du stock : la distribution recommence depuis le début pour lui (nouvelles copies nettoyées). Ajoute des vidéos dans #videos-stock si tu veux de la nouveauté.`
-            : `⚠️ <@&${cfg.adminRoleId}> Stock bas : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ensuite la distribution recommencera depuis le début pour lui.`);
+            ? `🔁 ${interaction.user} a reçu toutes les vidéos du stock${plusieursModeles() ? ` de ${modele.nom}` : ""} : la distribution recommence depuis le début pour lui (nouvelles copies nettoyées). Ajoute des vidéos dans <#${modele.stockChannelId}> si tu veux de la nouveauté.`
+            : `⚠️ <@&${cfg.adminRoleId}> Stock bas${plusieursModeles() ? ` (${modele.nom})` : ""} : ${interaction.user} n’a plus que **${restant}** vidéo(s) qu’il n’a jamais reçue(s). Ensuite la distribution recommencera depuis le début pour lui.`);
         }
         // Message « visible par toi seul » (personne d'autre ne le voit), supprimé au bout de 10 min.
         // Sur téléphone, Discord ne permet pas d'enregistrer une vidéo de ce type de message : on ajoute un bouton

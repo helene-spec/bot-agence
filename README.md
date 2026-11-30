@@ -240,6 +240,40 @@ Chaque VA reçoit un **lien d’invitation Telegram personnel** : son lien Short
 
 ---
 
+## 👯 Plusieurs modèles (Modèle 2, Modèle 3…)
+
+Chaque modèle a **son salon de stock de vidéos**, **ses boutons** « Je veux poster » et « Reçois mon lien
+tracking », et **son canal Telegram**. Chaque VA a **un lien Short.io par modèle** : son lien du modèle 2
+mène à son invitation personnelle dans le canal Telegram du modèle 2 (ses abonnés y sont comptés).
+Le modèle 1 reste réglé comme avant (`NOM_MODELE`, `STOCK_CHANNEL_ID`, `TELEGRAM_CANAL_ID`, `LIEN_DESTINATION`).
+
+**1. Variables Railway** (le modèle 2 existe dès que `MODELE2_STOCK_CHANNEL_ID` est rempli) :
+
+```
+MODELE2_NOM=Prénom Nom                (nom de la modèle 2 : titre des liens dans Short.io, stats)
+MODELE2_STOCK_CHANNEL_ID=...          (identifiant du salon où tu postes les vidéos du modèle 2)
+MODELE2_TELEGRAM_CANAL_ID=-100...     (identifiant du canal Telegram du modèle 2)
+MODELE2_SHORTIO_DOMAIN=...            (facultatif : domaine Short.io à son nom ; vide = celui du modèle 1)
+MODELE2_LIEN_DESTINATION=https://...  (facultatif : destination si pas de canal Telegram)
+MODELE2_GDRIVE_DOSSIER=...            (facultatif : dossier Google Drive de ses vidéos)
+```
+
+Pour l’identifiant du canal Telegram : ajoute le **même bot Telegram** comme **administrateur** du canal
+du modèle 2 (avec « Inviter des utilisateurs via un lien »). Le bot écrit alors dans `#bot-admin` la
+ligne exacte à coller dans Railway (`MODELE2_TELEGRAM_CANAL_ID=-100…`).
+
+Domaine Short.io : avec le domaine du modèle 1 (ex. `maevajohnson.s.gy`), les liens du modèle 2 portent
+ce nom-là. Pour des liens au nom du modèle 2, ajoute un domaine dans Short.io et mets-le dans
+`MODELE2_SHORTIO_DOMAIN` (même clé `SHORTIO_API_KEY`).
+
+**2. Boutons** : dans le salon de posting du modèle 2, tape `/installer-posting` (marche **US**, modele **2**),
+et dans son salon de liens `/installer-tracking` (marche **US**, modele **2**). Les anciens boutons du
+modèle 1 continuent de marcher sans rien changer.
+
+**3. Stats** : `#daily-stat`, `/stats`, `/stats-va` et le rapport du lundi affichent un bloc par lien,
+avec le nom du modèle (« Stacy — Prénom Nom »). Le minimum de paiement (`SEUIL_PAIEMENT`) compte pour
+chaque lien, donc pour chaque modèle séparément. Le radar des faux clics ne lit que le domaine du modèle 1.
+
 ## 🎭 Rôle VA au clic sur « Je suis prêt, créer mon salon »
 Quand quelqu’un clique sur **« Je suis prêt, créer mon salon »** dans `#commence-ici`, il reçoit **le rôle VA** en même temps que son salon privé (même s’il avait déjà son salon). Rejoindre le serveur seul ne donne pas le rôle.
 
