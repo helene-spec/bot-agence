@@ -60,7 +60,7 @@ const cfg = {
   delaiDemandeLien: parseInt(process.env.DELAI_DEMANDE_LIEN || '60', 10),
   reseauPosts: (process.env.RESEAU_POSTS || 'Instagram').trim(),
   telegramToken: (process.env.TELEGRAM_BOT_TOKEN || '').trim(),
-  telegramCanalId: (process.env.TELEGRAM_CANAL_ID || '').trim() || null,
+  telegramCanalId: idCanalTelegram(process.env.TELEGRAM_CANAL_ID),
   parrainagePrime: prixLu(process.env.PARRAINAGE_PRIME, 10),
   parrainageSeuil: parseInt(process.env.PARRAINAGE_SEUIL || '500', 10),
   // Radar des faux clics (voir README)
@@ -97,7 +97,7 @@ for (let n = 2; n <= 9; n++) {
     nom: v('NOM') || `Modèle ${n}`,
     stockChannelId: v('STOCK_CHANNEL_ID'),
     lienDestination: v('LIEN_DESTINATION') || null,
-    telegramCanalId: v('TELEGRAM_CANAL_ID') || null,
+    telegramCanalId: idCanalTelegram(v('TELEGRAM_CANAL_ID')),
     driveDossierId: idDossierDrive(v('GDRIVE_DOSSIER')),
     // Domaine Short.io de ce modèle (même clé SHORTIO_API_KEY) ; vide = le domaine du modèle 1
     shortioDomain: v('SHORTIO_DOMAIN').replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase() || cfg.shortioDomain,
@@ -120,6 +120,14 @@ function nomAvecModele(cle, info) {
 function prixLu(valeur, defaut) {
   const n = parseFloat(String(valeur ?? '').replace(',', '.'));
   return Number.isFinite(n) && n >= 0 ? n : defaut;
+}
+
+// Identifiant de canal Telegram : il commence toujours par « -100 ». Si le signe moins a été oublié
+// (« 1004499422332 »), on le remet (« -1004499422332 »).
+function idCanalTelegram(valeur) {
+  const v = String(valeur || '').trim().replace(/^"|"$/g, '');
+  if (!v) return null;
+  return /^100\d{7,}$/.test(v) ? `-${v}` : v;
 }
 
 // Accepte le lien du dossier Google Drive ou directement son identifiant
