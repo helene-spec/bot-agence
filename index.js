@@ -2930,7 +2930,12 @@ client.on('interactionCreate', async (interaction) => {
 
       if (nom === 'installer-posting') {
         const marche = interaction.options.getString('marche').toUpperCase();
-        const modele = modeleNum(interaction.options.getInteger('modele') || 1);
+        // Modèle demandé, sans repli sur le modèle 1 : un modèle non configuré est refusé
+        const numDemande = interaction.options.getInteger('modele') || 1;
+        const modele = cfg.modeles.find((m) => m.num === numDemande);
+        if (!modele) {
+          return interaction.reply({ content: `Modèle ${numDemande} pas encore configuré : ajoute MODELE${numDemande}_STOCK_CHANNEL_ID dans Railway`, flags: MessageFlags.Ephemeral });
+        }
         // Modèle 1 : « poster:US » comme avant (les anciens boutons continuent de marcher) ; modèle 2 : « poster:US:2 »
         const bouton = new ButtonBuilder().setCustomId(modele.num === 1 ? `poster:${marche}` : `poster:${marche}:${modele.num}`)
           .setLabel('Je veux poster').setStyle(ButtonStyle.Primary);
@@ -2943,7 +2948,12 @@ client.on('interactionCreate', async (interaction) => {
 
       if (nom === 'installer-tracking') {
         const marche = interaction.options.getString('marche').trim().toUpperCase();
-        const modele = modeleNum(interaction.options.getInteger('modele') || 1);
+        // Modèle demandé, sans repli sur le modèle 1 : un modèle non configuré est refusé
+        const numDemande = interaction.options.getInteger('modele') || 1;
+        const modele = cfg.modeles.find((m) => m.num === numDemande);
+        if (!modele) {
+          return interaction.reply({ content: `Modèle ${numDemande} pas encore configuré : ajoute MODELE${numDemande}_STOCK_CHANNEL_ID dans Railway`, flags: MessageFlags.Ephemeral });
+        }
         const bouton = new ButtonBuilder().setCustomId(modele.num === 1 ? `tracking:${marche}` : `tracking:${marche}:${modele.num}`)
           .setLabel('Reçois mon lien tracking').setEmoji('🔗').setStyle(ButtonStyle.Primary);
         await interaction.channel.send({
